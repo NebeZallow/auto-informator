@@ -15,6 +15,7 @@ import com.example.domain.model.TransitRoute
 import com.example.domain.model.TransportType
 import com.example.domain.model.VehicleUnit
 import com.squareup.moshi.Moshi
+import kotlinx.coroutines.CancellationException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -86,7 +87,14 @@ class TransitRepositoryImpl @Inject constructor(
           val subpages = parser.extractPortalRouteSubpages(body)
           for (sub in subpages) {
             val subUrl = resolveRelativeUrl(sub)
-            val subResp = runCatching { cdsService.fetchDynamicUrl(url = subUrl) }.getOrNull() ?: continue
+            val subResp =
+              try {
+                cdsService.fetchDynamicUrl(url = subUrl)
+              } catch (e: CancellationException) {
+                throw e
+              } catch (_: Exception) {
+                null
+              } ?: continue
             if (subResp.isSuccessful) {
               val subBody = subResp.body()?.string().orEmpty()
               val subRoutes = parser.parseRoutesFromPortalHtml(subBody)
@@ -117,6 +125,8 @@ class TransitRepositoryImpl @Inject constructor(
         logger.warn("CDS/Portal", "$url HTTP ${resp.code()} Ответ[0..150]: ${errText.preview(150)}")
         emptyList()
       }
+    } catch (e: CancellationException) {
+      throw e
     } catch (e: Exception) {
       logger.error("CDS/Portal", "$url сбой соединения: ${e.message}", e)
       emptyList()
@@ -155,7 +165,14 @@ class TransitRepositoryImpl @Inject constructor(
   ): RouteStopsSchemeResult {
     // 1. Локальный кэш Room
     if (!forceRefresh) {
-      val cached = runCatching { cachedStopsDao.getRouteStops(route.id) }.getOrNull()
+      val cached =
+        try {
+          cachedStopsDao.getRouteStops(route.id)
+        } catch (e: CancellationException) {
+          throw e
+        } catch (_: Exception) {
+          null
+        }
       if (cached != null && (System.currentTimeMillis() - cached.cachedAtMillis) < CACHE_TTL_MS) {
         val fwd = CachedRouteStopsEntity.decodeStops(moshi, cached.forwardStopsJson)
         val rev = CachedRouteStopsEntity.decodeStops(moshi, cached.reverseStopsJson)
@@ -180,8 +197,11 @@ class TransitRepositoryImpl @Inject constructor(
     }
 
     // Шаг 1: Активируем маршрут в сессии PHP (POST mobile_map.php)
-    runCatching {
+    try {
       cdsService.postMobileMap(marshList = marshId, marshUnderscore = marshId)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Exception) {
     }
 
     // Шаг 3: Запрос схемы остановок из prepare_scheme_track.php с непустым marsh_list=<ID>
@@ -194,41 +214,46 @@ class TransitRepositoryImpl @Inject constructor(
       return RouteStopsSchemeResult(trackStops, rev, src)
     }
 
-    // Список имен остановок с marsh_stops.php + координаты Overpass API (POST FormBody + Accept: */*)
+    // Список имен остановок с marsh_stops.php + быстрый запрос связей маршрута из Overpass (зеркала + timeout 10с)
     val cdsStops = fetchMarshStopsFromCds(marshId)
-    val overpassScheme = fetchStopsFromOverpass(route)
+    val fastOverpassScheme = fetchStopsFromOverpass(route)
 
-    if (cdsStops.isNotEmpty() && overpassScheme != null) {
-      val matchedStops =
-        cdsStops.mapNotNull { stopRef ->
-          val coords =
-            overpassParser.matchCoordinateByName(stopRef.name, overpassScheme.stopCoordinatesByName)
-              ?: return@mapNotNull null
-          BusStop(
-            id = "cds_${stopRef.code}",
-            name = stopRef.name,
-            latitude = coords.first,
-            longitude = coords.second,
-            orderIndex = 0,
-          )
-        }.mapIndexed { index, stop -> stop.copy(orderIndex = index) }
-
-      if (matchedStops.size >= 2) {
-        val rev = matchedStops.reversed().mapIndexed { idx, s -> s.copy(orderIndex = idx) }
-        val src = "ЦДС marsh_stops + OSM"
-        saveStopsToCache(route, matchedStops, rev, src)
-        logger.geo("Stops", "№${route.number}: сопоставлено ${matchedStops.size} ост. из marsh_stops.php + Overpass")
-        return RouteStopsSchemeResult(matchedStops, rev, src)
-      }
-    }
-
-    if (overpassScheme != null && overpassScheme.forwardStops.size >= 2) {
-      saveStopsToCache(route, overpassScheme.forwardStops, overpassScheme.reverseStops, "OSM Overpass")
+    if (fastOverpassScheme != null && fastOverpassScheme.forwardStops.size >= 2) {
+      saveStopsToCache(route, fastOverpassScheme.forwardStops, fastOverpassScheme.reverseStops, "OSM Overpass")
       return RouteStopsSchemeResult(
-        forwardStops = overpassScheme.forwardStops,
-        reverseStops = overpassScheme.reverseStops,
+        forwardStops = fastOverpassScheme.forwardStops,
+        reverseStops = fastOverpassScheme.reverseStops,
         sourceLabel = "OSM Overpass",
       )
+    }
+
+    if (cdsStops.isNotEmpty()) {
+      val cityCoordsScheme =
+        fastOverpassScheme?.takeIf { it.stopCoordinatesByName.isNotEmpty() }
+          ?: fetchCityBusStopsFromOverpass()
+      if (cityCoordsScheme != null) {
+        val matchedStops =
+          cdsStops.mapNotNull { stopRef ->
+            val coords =
+              overpassParser.matchCoordinateByName(stopRef.name, cityCoordsScheme.stopCoordinatesByName)
+                ?: return@mapNotNull null
+            BusStop(
+              id = "cds_${stopRef.code}",
+              name = stopRef.name,
+              latitude = coords.first,
+              longitude = coords.second,
+              orderIndex = 0,
+            )
+          }.mapIndexed { index, stop -> stop.copy(orderIndex = index) }
+
+        if (matchedStops.size >= 2) {
+          val rev = matchedStops.reversed().mapIndexed { idx, s -> s.copy(orderIndex = idx) }
+          val src = "ЦДС marsh_stops + OSM"
+          saveStopsToCache(route, matchedStops, rev, src)
+          logger.geo("Stops", "№${route.number}: сопоставлено ${matchedStops.size} ост. из marsh_stops.php + Overpass")
+          return RouteStopsSchemeResult(matchedStops, rev, src)
+        }
+      }
     }
 
     val fallbackFwd = route.stops
@@ -267,6 +292,8 @@ class TransitRepositoryImpl @Inject constructor(
           val err = resp.errorBody()?.string().orEmpty().ifBlank { body }
           logger.warn("CDS/Scheme", "$label HTTP ${resp.code()} Ответ[0..150]: ${err.preview(150)}")
         }
+      } catch (e: CancellationException) {
+        throw e
       } catch (e: Exception) {
         logger.warn("CDS/Scheme", "$label сбой для №${route.number}: ${e.message}")
       }
@@ -298,6 +325,8 @@ class TransitRepositoryImpl @Inject constructor(
         logger.warn("CDS/Stops", "$fullUrl HTTP ${resp.code()} Ответ[0..150]: ${err.preview(150)}")
         emptyList()
       }
+    } catch (e: CancellationException) {
+      throw e
     } catch (e: Exception) {
       logger.warn("CDS/Stops", "$fullUrl ошибка: ${e.message}")
       emptyList()
@@ -312,7 +341,7 @@ class TransitRepositoryImpl @Inject constructor(
       if (parsed != null) {
         logger.net(
           "Overpass",
-          "${res.url} HTTP ${res.httpCode} (${res.latencyMs}мс): прямо ${parsed.forwardStops.size} ост., карта имен ${parsed.stopCoordinatesByName.size}",
+          "${res.url} HTTP ${res.httpCode} (${res.latencyMs}мс): прямо ${parsed.forwardStops.size} ост., обрат ${parsed.reverseStops.size} ост.",
         )
       } else {
         logger.warn(
@@ -327,6 +356,16 @@ class TransitRepositoryImpl @Inject constructor(
         "${res.url} HTTP ${res.httpCode} (${res.latencyMs}мс) ${res.errorMessage ?: ""} Ответ[0..150]: ${res.body.preview(150)}",
       )
       return null
+    }
+  }
+
+  private suspend fun fetchCityBusStopsFromOverpass(): com.example.data.remote.OverpassRouteScheme? {
+    val ql = overpassParser.buildCityBusStopsQuery()
+    val res = overpassClient.executeQuery(ql)
+    return if (res.httpCode in 200..299) {
+      overpassParser.parseRouteScheme(res.body)
+    } else {
+      null
     }
   }
 
@@ -469,6 +508,8 @@ class TransitRepositoryImpl @Inject constructor(
         markerAttempt.lastErrorMessage
           ?: "$mapPostUrl HTTP ${mapResp.code()} -> не удалось получить координаты. Ответ[0..150]: ${mapBody.preview(150)}"
       VehicleFetchResult(vehicles = emptyList(), isLiveCds = false, statusMessage = lastMsg)
+    } catch (e: CancellationException) {
+      throw e
     } catch (e: Exception) {
       val msg = "$mapPostUrl ошибка: ${e.message ?: e.javaClass.simpleName}"
       logger.error("CDS/Map", msg, e)
@@ -546,6 +587,8 @@ class TransitRepositoryImpl @Inject constructor(
           lastErr = "$label HTTP ${resp.code()} Ответ[0..150]: ${err.preview(150)}"
           logger.warn("CDS/Marker", lastErr)
         }
+      } catch (e: CancellationException) {
+        throw e
       } catch (e: Exception) {
         lastErr = "$label сбой: ${e.message ?: e.javaClass.simpleName}"
         logger.warn("CDS/Marker", lastErr)

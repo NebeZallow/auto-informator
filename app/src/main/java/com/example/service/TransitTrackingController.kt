@@ -57,6 +57,8 @@ class TransitTrackingController @Inject constructor(
 
   private var trackingJob: Job? = null
   private var schemeLoadJob: Job? = null
+  private var refreshVehiclesJob: Job? = null
+  private var activeRoutesJob: Job? = null
   private var activeForwardStops: List<BusStop> = emptyList()
   private var activeReverseStops: List<BusStop> = emptyList()
 
@@ -84,12 +86,14 @@ class TransitTrackingController @Inject constructor(
     if (defaultRoute != null) {
       selectRoute(defaultRoute)
     }
-    scope.launch {
-      val liveMerged = transitRepository.loadActiveRoutes(type, _telemetry.value.isEmulationMode)
-      if (liveMerged.isNotEmpty() && _telemetry.value.selectedType == type) {
-        _availableRoutes.value = liveMerged
+    activeRoutesJob?.cancel()
+    activeRoutesJob =
+      scope.launch {
+        val liveMerged = transitRepository.loadActiveRoutes(type, _telemetry.value.isEmulationMode)
+        if (isActive && liveMerged.isNotEmpty() && _telemetry.value.selectedType == type) {
+          _availableRoutes.value = liveMerged
+        }
       }
-    }
     logger.info("Transit", "Выбран тип транспорта: ${type.labelRu}")
   }
 
@@ -116,7 +120,7 @@ class TransitTrackingController @Inject constructor(
     schemeLoadJob =
       scope.launch {
         val scheme = transitRepository.loadRouteStopScheme(route)
-        if (_telemetry.value.selectedRoute?.id == route.id) {
+        if (isActive && _telemetry.value.selectedRoute?.id == route.id) {
           activeForwardStops = scheme.forwardStops
           activeReverseStops = scheme.reverseStops
           geofenceEngine.reset(activeForwardStops, activeReverseStops)
@@ -174,32 +178,42 @@ class TransitTrackingController @Inject constructor(
   fun refreshVehiclesOnLine() {
     val state = _telemetry.value
     val route = state.selectedRoute ?: return
-    scope.launch {
-      if (!state.isEmulationMode) {
-        _telemetry.update { it.copy(connectionStatus = ConnectionStatus.CONNECTING) }
+    val expectedEmulation = state.isEmulationMode
+
+    refreshVehiclesJob?.cancel()
+    refreshVehiclesJob =
+      scope.launch {
+        if (!expectedEmulation) {
+          _telemetry.update { it.copy(connectionStatus = ConnectionStatus.CONNECTING) }
+        }
+        val result = transitRepository.fetchVehiclesOnLine(route, expectedEmulation)
+        if (!isActive ||
+          _telemetry.value.selectedRoute?.id != route.id ||
+          _telemetry.value.isEmulationMode != expectedEmulation
+        ) {
+          return@launch
+        }
+        val vehicles = result.vehicles
+        _availableVehicles.value = vehicles
+        val currentSelected = _telemetry.value.selectedVehicle
+        val keptOrFirst =
+          vehicles.firstOrNull { it.id == currentSelected?.id } ?: vehicles.firstOrNull()
+        _telemetry.update {
+          it.copy(
+            selectedVehicle = keptOrFirst,
+            errorMessage = if (result.isEmptyLine) null else result.statusMessage,
+            lastAnnouncementText = if (result.isEmptyLine) (result.statusMessage ?: it.lastAnnouncementText) else it.lastAnnouncementText,
+            connectionStatus =
+              when {
+                expectedEmulation && it.isTracking -> ConnectionStatus.EMULATION
+                result.isEmptyLine -> ConnectionStatus.EMPTY_LINE
+                result.isLiveCds -> ConnectionStatus.ONLINE_CDS
+                result.statusMessage != null -> ConnectionStatus.ERROR_FALLBACK
+                else -> it.connectionStatus
+              },
+          )
+        }
       }
-      val result = transitRepository.fetchVehiclesOnLine(route, state.isEmulationMode)
-      val vehicles = result.vehicles
-      _availableVehicles.value = vehicles
-      val currentSelected = state.selectedVehicle
-      val keptOrFirst =
-        vehicles.firstOrNull { it.id == currentSelected?.id } ?: vehicles.firstOrNull()
-      _telemetry.update {
-        it.copy(
-          selectedVehicle = keptOrFirst,
-          errorMessage = if (result.isEmptyLine) null else result.statusMessage,
-          lastAnnouncementText = if (result.isEmptyLine) (result.statusMessage ?: it.lastAnnouncementText) else it.lastAnnouncementText,
-          connectionStatus =
-            when {
-              state.isEmulationMode && it.isTracking -> ConnectionStatus.EMULATION
-              result.isEmptyLine -> ConnectionStatus.EMPTY_LINE
-              result.isLiveCds -> ConnectionStatus.ONLINE_CDS
-              result.statusMessage != null -> ConnectionStatus.ERROR_FALLBACK
-              else -> it.connectionStatus
-            },
-        )
-      }
-    }
   }
 
   fun startTrackingLoop() {

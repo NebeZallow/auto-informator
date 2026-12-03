@@ -458,4 +458,87 @@ class TransitRepositoryTest {
     assertTrue(v1.isSimulated)
     assertTrue(v1.speedKmh > 0.0)
   }
+
+  @Test
+  fun `fetchVehiclesOnLine propagates CancellationException instead of returning UI error`() = runTest {
+    val catalog = KirovRoutesCatalog()
+    val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    val cancellingService =
+      object : CdsVyatkaService {
+        override suspend fun fetchMainPortal(url: String): Response<ResponseBody> =
+          throw kotlinx.coroutines.CancellationException("StandaloneCoroutine was cancelled")
+        override suspend fun postMobileMap(url: String, marshList: String, marshUnderscore: String, referer: String): Response<ResponseBody> =
+          throw kotlinx.coroutines.CancellationException("StandaloneCoroutine was cancelled")
+        override suspend fun fetchMobileMap(url: String, marshListId: String, marshUnderscore: String): Response<ResponseBody> =
+          throw kotlinx.coroutines.CancellationException("StandaloneCoroutine was cancelled")
+        override suspend fun postPrepareMarkerBuss(url: String, marshUnderscore: String, marshList: String, xRequestedWith: String, referer: String): Response<ResponseBody> =
+          throw kotlinx.coroutines.CancellationException("StandaloneCoroutine was cancelled")
+        override suspend fun getPrepareMarkerBuss(url: String, marshUnderscore: String, marshList: String, xRequestedWith: String, referer: String): Response<ResponseBody> =
+          throw kotlinx.coroutines.CancellationException("StandaloneCoroutine was cancelled")
+        override suspend fun postPrepareSchemeTrack(url: String, marshUnderscore: String, marshList: String, xRequestedWith: String, referer: String): Response<ResponseBody> =
+          throw kotlinx.coroutines.CancellationException("StandaloneCoroutine was cancelled")
+        override suspend fun getPrepareSchemeTrack(url: String, marshUnderscore: String, marshList: String, xRequestedWith: String, referer: String): Response<ResponseBody> =
+          throw kotlinx.coroutines.CancellationException("StandaloneCoroutine was cancelled")
+        override suspend fun fetchMarshStops(url: String, marshListId: String, marshUnderscore: String): Response<ResponseBody> =
+          throw kotlinx.coroutines.CancellationException("StandaloneCoroutine was cancelled")
+        override suspend fun postDynamicUrl(url: String, params: Map<String, String>, xRequestedWith: String, referer: String): Response<ResponseBody> =
+          throw kotlinx.coroutines.CancellationException("StandaloneCoroutine was cancelled")
+        override suspend fun fetchDynamicUrl(url: String, params: Map<String, String>, xRequestedWith: String, referer: String): Response<ResponseBody> =
+          throw kotlinx.coroutines.CancellationException("StandaloneCoroutine was cancelled")
+      }
+    val repo =
+      TransitRepositoryImpl(
+        cdsService = cancellingService,
+        cookieJar = InMemoryCookieJar(),
+        parser = CdsResponseParser(moshi),
+        overpassClient = mockOverpassClient(),
+        overpassParser = OverpassRouteParser(moshi),
+        cachedStopsDao = FakeCachedStopsDao(),
+        moshi = moshi,
+        catalog = catalog,
+        emulator = RouteEmulator(),
+        logger = AppLogger(),
+      )
+    val route = catalog.getRoutesByType(TransportType.BUS).first()
+
+    var cancelled = false
+    try {
+      repo.fetchVehiclesOnLine(route, emulationMode = false)
+    } catch (_: kotlinx.coroutines.CancellationException) {
+      cancelled = true
+    }
+    assertTrue(cancelled)
+  }
+
+  @Test
+  fun `overpassClient fails over to backup mirror on timeout`() = runTest {
+    var calls = 0
+    val okHttp =
+      OkHttpClient.Builder()
+        .addInterceptor(
+          Interceptor { chain ->
+            calls++
+            if (calls == 1) {
+              throw java.net.SocketTimeoutException("timeout")
+            }
+            OkHttpResponse.Builder()
+              .request(chain.request())
+              .protocol(Protocol.HTTP_1_1)
+              .code(200)
+              .message("OK")
+              .body("{\"elements\":[]}".toResponseBody("application/json".toMediaType()))
+              .build()
+          }
+        )
+        .build()
+    val client = OverpassClient(okHttp)
+    val res =
+      client.executeQuery(
+        "[out:json];node(1);",
+        mirrors = listOf("https://mirror1.test/api", "https://mirror2.test/api"),
+      )
+    assertEquals(200, res.httpCode)
+    assertEquals("https://mirror2.test/api", res.url)
+    assertEquals(2, calls)
+  }
 }

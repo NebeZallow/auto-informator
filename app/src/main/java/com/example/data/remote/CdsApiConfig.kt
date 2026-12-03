@@ -23,8 +23,13 @@ object CdsApiConfig {
   /** Скрипт получения схемы остановок и трека маршрута (`prepare_scheme_track.php`). */
   const val URL_PREPARE_SCHEME_TRACK: String = "https://m.cdsvyatka.com/prepare_scheme_track.php"
 
-  /** Бесплатный Overpass API (OpenStreetMap) для получения координат остановок г. Кирова. */
+  /** Бесплатный Overpass API (OpenStreetMap) + зеркала для быстрого резервирования при таймауте. */
   const val OVERPASS_INTERPRETER_URL: String = "https://overpass-api.de/api/interpreter"
+  val OVERPASS_MIRRORS: List<String> = listOf(
+    "https://overpass-api.de/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+  )
 
   /** Границы г. Кирова для Overpass API. */
   const val KIROV_BBOX: String = "58.50,49.50,58.70,49.80"

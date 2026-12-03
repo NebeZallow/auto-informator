@@ -81,8 +81,8 @@ object NetworkAndDatabaseModule {
   @Named("overpass")
   fun provideOverpassOkHttpClient(): OkHttpClient =
     OkHttpClient.Builder()
-      .connectTimeout(CdsApiConfig.CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
-      .readTimeout(25L, TimeUnit.SECONDS)
+      .connectTimeout(8L, TimeUnit.SECONDS)
+      .readTimeout(12L, TimeUnit.SECONDS)
       .addInterceptor { chain ->
         val req =
           chain.request().newBuilder()

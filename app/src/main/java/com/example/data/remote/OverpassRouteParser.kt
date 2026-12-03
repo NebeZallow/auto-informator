@@ -38,19 +38,24 @@ class OverpassRouteParser @Inject constructor(
       }
 
     return """
-      [out:json][timeout:20];
+      [out:json][timeout:10];
       (
         relation["type"="route"]["route"="$osmRouteTag"]["ref"~"$refPattern"]($bbox);
       )->.routes;
       .routes out body;
       node(r.routes:"stop|stop_entry_only|stop_exit_only|platform|platform_entry_only|platform_exit_only");
-      out body;
+      out body qt;
       way(r.routes:"platform|platform_entry_only|platform_exit_only");
-      out center;
-      node["highway"="bus_stop"]($bbox);
-      out body;
+      out center qt;
     """.trimIndent()
   }
+
+  fun buildCityBusStopsQuery(): String =
+    """
+      [out:json][timeout:12];
+      node["highway"="bus_stop"]["name"](${CdsApiConfig.KIROV_BBOX});
+      out body qt;
+    """.trimIndent()
 
   fun parseRouteScheme(rawJson: String): OverpassRouteScheme? {
     val root =
