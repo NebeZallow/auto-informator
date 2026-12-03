@@ -66,7 +66,7 @@ class KirovRoutesCatalog @Inject constructor() {
     "103" to "Киров — Слободской",
     "116" to "Киров — Дороничи / Победилово",
     "129" to "Киров — Костино",
-    "702" to "Пригородное направление 702 (ЦДС Киров)",
+    "702" to "Пригородное направление 702 (Киров)",
   )
 
   private val kirovTrolleyDefinitions: List<Pair<String, String>> = listOf(
@@ -78,11 +78,6 @@ class KirovRoutesCatalog @Inject constructor() {
     "Т8" to "ул. Московская — пр. Строителей (кольцевой)",
   )
 
-  /**
-   * Встроенный справочник-фолбэк внутренних ID маршрутов ЦДС Кирова (`marsh_list`):
-   * - Автобусы: `1000 + номер` (№1 -> 1001, №12 -> 1012, №21 -> 1021, №23 -> 1023, №90 -> 1090 и т.д.)
-   * - Троллейбусы: `2000 + номер` (Т1 -> 2001, Т3 -> 2003, Т4 -> 2004, Т5 -> 2005, Т7 -> 2007, Т8 -> 2008)
-   */
   private val explicitCdsInternalIds: Map<String, String> = mapOf(
     "BUS_1" to "1001",
     "BUS_2" to "1002",
@@ -152,8 +147,38 @@ class KirovRoutesCatalog @Inject constructor() {
     }
   }
 
+  /**
+   * Формирует приоритетный список URL-слагов на портале `ru.busti.me/kirov/`,
+   * если главная страница города ещё не проиндексирована или временно не отдала ссылку.
+   */
+  fun buildBustimeCandidateSlugs(routeNumber: String, type: TransportType): List<String> {
+    val normalized = routeNumber.trim().lowercase()
+    val latinized = normalized
+      .replace('к', 'k')
+      .replace('т', 't')
+    val digitsOnly = normalized.filter { it.isDigit() }
+    return when (type) {
+      TransportType.TROLLEYBUS -> {
+        val noPrefix = normalized.removePrefix("т").removePrefix("t").trim()
+        listOfNotNull(
+          noPrefix.takeIf { it.isNotBlank() }?.let { "trolleybus-$it" },
+          "trolleybus-$latinized",
+          digitsOnly.takeIf { it.isNotBlank() }?.let { "trolleybus-$it" },
+        ).distinct()
+      }
+      TransportType.BUS -> {
+        listOfNotNull(
+          "bus-$latinized",
+          "bus-$normalized",
+          digitsOnly.takeIf { it.isNotBlank() && it != latinized }?.let { "bus-$it" },
+        ).distinct()
+      }
+    }
+  }
+
   val routes: List<TransitRoute> =
     kirovBusDefinitions.map { (num, title) ->
+      val candidates = buildBustimeCandidateSlugs(num, TransportType.BUS)
       TransitRoute(
         id = "bus_${num.lowercase()}",
         number = num,
@@ -161,8 +186,10 @@ class KirovRoutesCatalog @Inject constructor() {
         transportType = TransportType.BUS,
         stops = centralKirovStops,
         cdsInternalId = resolveFallbackCdsId(num, TransportType.BUS),
+        bustimeSlug = candidates.firstOrNull(),
       )
     } + kirovTrolleyDefinitions.map { (num, title) ->
+      val candidates = buildBustimeCandidateSlugs(num, TransportType.TROLLEYBUS)
       TransitRoute(
         id = "trolley_${num.lowercase()}",
         number = num,
@@ -170,6 +197,7 @@ class KirovRoutesCatalog @Inject constructor() {
         transportType = TransportType.TROLLEYBUS,
         stops = centralKirovStops,
         cdsInternalId = resolveFallbackCdsId(num, TransportType.TROLLEYBUS),
+        bustimeSlug = candidates.firstOrNull(),
       )
     }
 

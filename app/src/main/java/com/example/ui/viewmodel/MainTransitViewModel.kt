@@ -113,6 +113,8 @@ class MainTransitViewModel @Inject constructor(
 
   fun selectVehicle(vehicle: VehicleUnit) = controller.selectVehicle(vehicle)
 
+  fun autoSelectNearestVehicle() = controller.autoSelectNearestOrFirstVehicle()
+
   fun refreshVehicles() = controller.refreshVehiclesOnLine()
 
   fun startTracking() {

@@ -7,6 +7,8 @@ import com.example.data.local.db.CachedRouteStopsDao
 import com.example.data.local.db.DspPresetDao
 import com.example.data.presets.PresetRepository
 import com.example.data.presets.PresetRepositoryImpl
+import com.example.data.remote.BustimeApiConfig
+import com.example.data.remote.BustimeService
 import com.example.data.remote.CdsApiConfig
 import com.example.data.remote.CdsVyatkaService
 import com.example.data.remote.InMemoryCookieJar
@@ -59,18 +61,22 @@ object NetworkAndDatabaseModule {
       .retryOnConnectionFailure(true)
       .followRedirects(true)
       .followSslRedirects(true)
-      .connectTimeout(CdsApiConfig.CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
-      .readTimeout(CdsApiConfig.READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+      .connectTimeout(BustimeApiConfig.CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
+      .readTimeout(BustimeApiConfig.READ_TIMEOUT_SEC, TimeUnit.SECONDS)
       .addInterceptor { chain ->
         val req = chain.request()
-        val isCdsHost = req.url.host.contains("cdsvyatka.com", ignoreCase = true)
+        val host = req.url.host
+        val isTransitHost =
+          host.contains("busti.me", ignoreCase = true) ||
+            host.contains("bustime.ru", ignoreCase = true) ||
+            host.contains("cdsvyatka.com", ignoreCase = true)
         val builder = req.newBuilder()
-        if (isCdsHost) {
+        if (isTransitHost) {
           if (req.header("User-Agent") == null) {
-            builder.header("User-Agent", CdsApiConfig.USER_AGENT_BROWSER)
+            builder.header("User-Agent", BustimeApiConfig.USER_AGENT_MOBILE)
           }
           if (req.header("Referer") == null) {
-            builder.header("Referer", "${req.url.scheme}://${req.url.host}/")
+            builder.header("Referer", BustimeApiConfig.KIROV_CITY_URL)
           }
         }
         chain.proceed(builder.build())
@@ -100,10 +106,15 @@ object NetworkAndDatabaseModule {
   @Singleton
   fun provideRetrofit(okHttpClient: OkHttpClient, moshi: Moshi): Retrofit =
     Retrofit.Builder()
-      .baseUrl(CdsApiConfig.BASE_URL)
+      .baseUrl(BustimeApiConfig.BASE_URL)
       .client(okHttpClient)
       .addConverterFactory(MoshiConverterFactory.create(moshi))
       .build()
+
+  @Provides
+  @Singleton
+  fun provideBustimeService(retrofit: Retrofit): BustimeService =
+    retrofit.create(BustimeService::class.java)
 
   @Provides
   @Singleton

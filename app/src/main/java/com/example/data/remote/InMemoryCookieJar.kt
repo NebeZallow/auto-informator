@@ -39,7 +39,7 @@ class InMemoryCookieJar : CookieJar {
     }
   }
 
-  fun hasSessionCookies(host: String = "m.cdsvyatka.com"): Boolean {
+  fun hasSessionCookies(host: String = BustimeApiConfig.HOST): Boolean {
     val list = cookieStore[rootDomain(host)] ?: return false
     synchronized(list) {
       return list.isNotEmpty()

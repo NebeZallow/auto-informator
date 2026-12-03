@@ -270,6 +270,7 @@ fun KirovAutoinformatorRoot(
               onSelectTransportType = viewModel::selectTransportType,
               onSelectRoute = viewModel::selectRoute,
               onSelectVehicle = viewModel::selectVehicle,
+              onAutoSelectVehicle = viewModel::autoSelectNearestVehicle,
               onRefreshVehicles = viewModel::refreshVehicles,
               onStartTracking = onStartTrackingWithPermission,
               onStopTracking = viewModel::stopTracking,

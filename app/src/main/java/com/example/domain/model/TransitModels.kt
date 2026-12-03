@@ -20,6 +20,8 @@ data class TransitRoute(
   val transportType: TransportType,
   val stops: List<BusStop>,
   val cdsInternalId: String? = null,
+  val bustimeSlug: String? = null,
+  val bustimeBusId: String? = null,
 )
 
 enum class RouteDirection(val labelRu: String) {
@@ -72,9 +74,9 @@ sealed interface AnnouncementEvent {
 
 enum class ConnectionStatus(val labelRu: String) {
   DISCONNECTED("Отключено"),
-  CONNECTING("Подключение к ЦДС..."),
-  ONLINE_CDS("ЦДС Вятка • Онлайн"),
-  EMPTY_LINE("ЦДС Вятка • Нет бортов на линии"),
+  CONNECTING("Подключение к Bustime..."),
+  ONLINE_CDS("Bustime Киров • Онлайн"),
+  EMPTY_LINE("Bustime Киров • Нет бортов на линии"),
   ERROR_FALLBACK("Ошибка сети • Повтор"),
 }
 

@@ -3,9 +3,10 @@ package com.example.service
 import com.example.audio.SubBassAudioEngine
 import com.example.data.local.prefs.DspPreferencesDataSource
 import com.example.data.logging.AppLogger
-import com.example.data.remote.CdsApiConfig
+import com.example.data.remote.BustimeApiConfig
 import com.example.data.transit.TransitRepository
 import com.example.domain.geofence.GeofenceEngine
+import com.example.domain.geofence.HaversineCalculator
 import com.example.domain.model.BusStop
 import com.example.domain.model.ConnectionStatus
 import com.example.domain.model.DspOutputMode
@@ -120,9 +121,10 @@ class TransitTrackingController @Inject constructor(
           activeForwardStops = scheme.forwardStops
           activeReverseStops = scheme.reverseStops
           geofenceEngine.reset(activeForwardStops, activeReverseStops)
+          val updatedRoute = route.copy(stops = scheme.forwardStops)
           _telemetry.update {
             it.copy(
-              selectedRoute = route.copy(stops = scheme.forwardStops),
+              selectedRoute = updatedRoute,
               currentStop = scheme.forwardStops.firstOrNull(),
               nextStop = scheme.forwardStops.getOrNull(1) ?: scheme.forwardStops.firstOrNull(),
               stopSchemeSource = scheme.sourceLabel,
@@ -143,7 +145,95 @@ class TransitTrackingController @Inject constructor(
         headingDeg = vehicle.headingDeg,
       )
     }
-    logger.info("Transit", "Выбран борт: ${vehicle.boardNumber} (азимут ${vehicle.headingDeg.toInt()}°)")
+    logger.info(
+      "Transit",
+      "Выбран борт: ${vehicle.boardNumber} (${String.format("%.5f", vehicle.latitude)}, ${String.format("%.5f", vehicle.longitude)}, азимут ${vehicle.headingDeg.toInt()}°)",
+    )
+  }
+
+  /**
+   * Автоматически выбирает ближайший к текущей/целевой остановке активный борт
+   * (или первый активный на линии, если координаты остановок ещё не заданы).
+   */
+  fun autoSelectNearestOrFirstVehicle() {
+    val route = _telemetry.value.selectedRoute ?: return
+    val currentList = _availableVehicles.value
+    if (currentList.isNotEmpty()) {
+      val chosen = pickNearestOrFirst(currentList)
+      if (chosen != null) {
+        selectVehicle(chosen)
+        logAutoSelection(chosen)
+      }
+      return
+    }
+
+    refreshVehiclesJob?.cancel()
+    refreshVehiclesJob =
+      scope.launch {
+        _telemetry.update { it.copy(connectionStatus = ConnectionStatus.CONNECTING) }
+        val result = transitRepository.fetchVehiclesOnLine(route)
+        if (!isActive || _telemetry.value.selectedRoute?.id != route.id) {
+          return@launch
+        }
+        val vehicles = result.vehicles
+        _availableVehicles.value = vehicles
+        val chosen = pickNearestOrFirst(vehicles)
+        _telemetry.update {
+          it.copy(
+            selectedVehicle = chosen,
+            speedKmh = chosen?.speedKmh ?: 0.0,
+            headingDeg = chosen?.headingDeg ?: it.headingDeg,
+            errorMessage = if (result.isEmptyLine) null else result.statusMessage,
+            lastAnnouncementText =
+              if (result.isEmptyLine) (result.statusMessage ?: it.lastAnnouncementText) else it.lastAnnouncementText,
+            connectionStatus =
+              when {
+                result.isEmptyLine -> ConnectionStatus.EMPTY_LINE
+                result.isLiveCds -> ConnectionStatus.ONLINE_CDS
+                result.statusMessage != null -> ConnectionStatus.ERROR_FALLBACK
+                else -> it.connectionStatus
+              },
+          )
+        }
+        if (chosen != null) {
+          logAutoSelection(chosen)
+        }
+      }
+  }
+
+  private fun pickNearestOrFirst(vehicles: List<VehicleUnit>): VehicleUnit? {
+    if (vehicles.isEmpty()) return null
+    val refStop = _telemetry.value.currentStop ?: activeForwardStops.firstOrNull()
+    return if (refStop != null) {
+      vehicles.minByOrNull { v ->
+        HaversineCalculator.distanceMeters(
+          v.latitude,
+          v.longitude,
+          refStop.latitude,
+          refStop.longitude,
+        )
+      }
+    } else {
+      vehicles.firstOrNull()
+    }
+  }
+
+  private fun logAutoSelection(vehicle: VehicleUnit) {
+    val refStop = _telemetry.value.currentStop ?: activeForwardStops.firstOrNull()
+    if (refStop != null) {
+      val dist = HaversineCalculator.distanceMeters(
+        vehicle.latitude,
+        vehicle.longitude,
+        refStop.latitude,
+        refStop.longitude,
+      )
+      logger.geo(
+        "Transit/Auto",
+        "Автовыбор борта: ${vehicle.boardNumber} (${dist.toInt()} м до «${refStop.name}»)",
+      )
+    } else {
+      logger.geo("Transit/Auto", "Автовыбор первого борта на линии: ${vehicle.boardNumber}")
+    }
   }
 
   fun refreshVehiclesOnLine() {
@@ -160,15 +250,16 @@ class TransitTrackingController @Inject constructor(
         val vehicles = result.vehicles
         _availableVehicles.value = vehicles
         val currentSelected = _telemetry.value.selectedVehicle
-        val keptOrFirst =
-          vehicles.firstOrNull { it.id == currentSelected?.id } ?: vehicles.firstOrNull()
+        val keptOrNearest =
+          vehicles.firstOrNull { it.id == currentSelected?.id } ?: pickNearestOrFirst(vehicles)
         _telemetry.update {
           it.copy(
-            selectedVehicle = keptOrFirst,
-            speedKmh = keptOrFirst?.speedKmh ?: 0.0,
-            headingDeg = keptOrFirst?.headingDeg ?: it.headingDeg,
+            selectedVehicle = keptOrNearest,
+            speedKmh = keptOrNearest?.speedKmh ?: 0.0,
+            headingDeg = keptOrNearest?.headingDeg ?: it.headingDeg,
             errorMessage = if (result.isEmptyLine) null else result.statusMessage,
-            lastAnnouncementText = if (result.isEmptyLine) (result.statusMessage ?: it.lastAnnouncementText) else it.lastAnnouncementText,
+            lastAnnouncementText =
+              if (result.isEmptyLine) (result.statusMessage ?: it.lastAnnouncementText) else it.lastAnnouncementText,
             connectionStatus =
               when {
                 result.isEmptyLine -> ConnectionStatus.EMPTY_LINE
@@ -204,7 +295,7 @@ class TransitTrackingController @Inject constructor(
     }
     logger.info(
       "Tracking",
-      "Старт мониторинга: №${route.number} (${initialVehicle?.boardNumber ?: "поиск борта на линии..."})",
+      "Старт мониторинга: №${route.number} (${initialVehicle?.boardNumber ?: "поиск борта Bustime..."})",
     )
 
     trackingJob =
@@ -222,9 +313,9 @@ class TransitTrackingController @Inject constructor(
               if (activeVehicle != null) {
                 result.vehicles.firstOrNull {
                   it.id == activeVehicle.id || it.boardNumber == activeVehicle.boardNumber
-                } ?: result.vehicles.first()
+                } ?: pickNearestOrFirst(result.vehicles) ?: result.vehicles.first()
               } else {
-                result.vehicles.first()
+                pickNearestOrFirst(result.vehicles) ?: result.vehicles.first()
               }
             trackedVehicle = matched
             evaluateAndUpdate(
@@ -232,7 +323,6 @@ class TransitTrackingController @Inject constructor(
               vehicle = matched,
               status = ConnectionStatus.ONLINE_CDS,
               error = null,
-              isLiveMode = true,
             )
           } else {
             _telemetry.update {
@@ -250,7 +340,7 @@ class TransitTrackingController @Inject constructor(
               )
             }
           }
-          delay(CdsApiConfig.POLL_INTERVAL_MS)
+          delay(BustimeApiConfig.POLL_INTERVAL_MS)
         }
       }
   }
@@ -260,7 +350,6 @@ class TransitTrackingController @Inject constructor(
     vehicle: VehicleUnit,
     status: ConnectionStatus,
     error: String?,
-    isLiveMode: Boolean,
   ) {
     val cfg = _dspSettings.value
     val eval =
@@ -271,10 +360,10 @@ class TransitTrackingController @Inject constructor(
         speedKmh = vehicle.speedKmh,
         arrivalRadiusMeters = cfg.arrivalRadiusMeters.toDouble(),
         departureRadiusMeters = cfg.departureRadiusMeters.toDouble(),
-        alignByAzimuth = isLiveMode,
+        alignByAzimuth = true,
       )
 
-    if (eval != null && isLiveMode) {
+    if (eval != null) {
       logger.net(
         "GPS",
         "${vehicle.boardNumber}: (${String.format("%.5f", vehicle.latitude)}, ${String.format("%.5f", vehicle.longitude)}) " +
@@ -312,6 +401,7 @@ class TransitTrackingController @Inject constructor(
   fun stopTrackingLoop() {
     trackingJob?.cancel()
     trackingJob = null
+    transitRepository.closeLiveStreams()
     audioEngine.stopStream()
     _telemetry.update {
       it.copy(

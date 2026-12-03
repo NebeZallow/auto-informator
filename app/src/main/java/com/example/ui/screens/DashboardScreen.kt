@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.DirectionsBus
 import androidx.compose.material.icons.rounded.ElectricBolt
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
@@ -40,6 +41,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,6 +77,7 @@ fun DashboardScreen(
   onSelectTransportType: (TransportType) -> Unit,
   onSelectRoute: (TransitRoute) -> Unit,
   onSelectVehicle: (VehicleUnit) -> Unit,
+  onAutoSelectVehicle: () -> Unit,
   onRefreshVehicles: () -> Unit,
   onStartTracking: () -> Unit,
   onStopTracking: () -> Unit,
@@ -107,6 +110,7 @@ fun DashboardScreen(
               onSelectTransportType = onSelectTransportType,
               onSelectRoute = onSelectRoute,
               onSelectVehicle = onSelectVehicle,
+              onAutoSelectVehicle = onAutoSelectVehicle,
               onRefreshVehicles = onRefreshVehicles,
               onStartTracking = onStartTracking,
               onStopTracking = onStopTracking,
@@ -156,14 +160,15 @@ fun DashboardScreen(
             state = state,
             onSelectTransportType = onSelectTransportType,
             onSelectRoute = onSelectRoute,
-          onSelectVehicle = onSelectVehicle,
-          onRefreshVehicles = onRefreshVehicles,
-          onStartTracking = onStartTracking,
-          onStopTracking = onStopTracking,
-        )
-      }
-      item {
-        DspControlConsole(
+            onSelectVehicle = onSelectVehicle,
+            onAutoSelectVehicle = onAutoSelectVehicle,
+            onRefreshVehicles = onRefreshVehicles,
+            onStartTracking = onStartTracking,
+            onStopTracking = onStopTracking,
+          )
+        }
+        item {
+          DspControlConsole(
             settings = state.dspSettings,
             subBassMeter = state.subBassMeter,
             onToggleMode = onToggleOutputMode,
@@ -187,6 +192,7 @@ private fun TransitSelectionCard(
   onSelectTransportType: (TransportType) -> Unit,
   onSelectRoute: (TransitRoute) -> Unit,
   onSelectVehicle: (VehicleUnit) -> Unit,
+  onAutoSelectVehicle: () -> Unit,
   onRefreshVehicles: () -> Unit,
   onStartTracking: () -> Unit,
   onStopTracking: () -> Unit,
@@ -318,7 +324,7 @@ private fun TransitSelectionCard(
         }
       }
 
-      // Выбор конкретного борта из списка на линии
+      // Выбор конкретного борта из списка на линии + кнопка автовыбора ближайшего
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -329,6 +335,7 @@ private fun TransitSelectionCard(
             onClick = { vehicleMenuExpanded = true },
             modifier = Modifier
               .fillMaxWidth()
+              .minimumInteractiveComponentSize()
               .testTag("vehicle_dropdown_button"),
             shape = RoundedCornerShape(12.dp),
             border = BorderStroke(1.dp, StudioBorder),
@@ -351,7 +358,7 @@ private fun TransitSelectionCard(
           ) {
             if (state.vehicles.isEmpty()) {
               DropdownMenuItem(
-                text = { Text("Нет машин на линии или сервер ЦДС недоступен") },
+                text = { Text("Нет машин на линии или Bustime недоступен") },
                 onClick = { vehicleMenuExpanded = false },
               )
             } else {
@@ -370,9 +377,34 @@ private fun TransitSelectionCard(
           }
         }
 
+        OutlinedButton(
+          onClick = onAutoSelectVehicle,
+          modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag("auto_select_vehicle_button"),
+          shape = RoundedCornerShape(12.dp),
+          border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.65f)),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.MyLocation,
+            contentDescription = "Выбрать ближайший борт",
+            tint = StudioCyan,
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(modifier = Modifier.width(4.dp))
+          Text(
+            text = "Авто",
+            style = MaterialTheme.typography.labelMedium,
+            color = StudioCyan,
+          )
+        }
+
         IconButton(
           onClick = onRefreshVehicles,
-          modifier = Modifier.testTag("refresh_vehicles_button"),
+          modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag("refresh_vehicles_button"),
         ) {
           Icon(
             imageVector = Icons.Rounded.Refresh,

@@ -14,8 +14,9 @@ import com.example.data.local.db.DspPresetEntity
 import com.example.data.local.prefs.DspPreferencesDataSource
 import com.example.data.logging.AppLogger
 import com.example.data.presets.PresetRepositoryImpl
-import com.example.data.remote.CdsResponseParser
-import com.example.data.remote.CdsVyatkaService
+import com.example.data.remote.BustimeParser
+import com.example.data.remote.BustimeService
+import com.example.data.remote.BustimeSocketClient
 import com.example.data.remote.InMemoryCookieJar
 import com.example.data.remote.OverpassClient
 import com.example.data.remote.OverpassRouteParser
@@ -44,6 +45,7 @@ import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import okhttp3.RequestBody
 import okhttp3.Response as OkHttpResponse
 import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -100,83 +102,50 @@ class MainTransitViewModelTest {
     override suspend fun clearAll() = map.clear()
   }
 
-  private class StubCdsService : CdsVyatkaService {
-    override suspend fun fetchMainPortal(url: String): Response<ResponseBody> =
-      Response.success("<html></html>".toResponseBody("text/html".toMediaType()))
+  private class StubBustimeService : BustimeService {
+    override suspend fun fetchPage(url: String, referer: String, accept: String): Response<ResponseBody> {
+      val body =
+        if (url.contains("bus-")) {
+          """<html><script>var city_id=27; var bus_id=521; $.get("/ajax/bdata/");</script></html>"""
+        } else {
+          """<html><a href="/kirov/bus-21/">21</a></html>"""
+        }
+      return Response.success(body.toResponseBody("text/html".toMediaType()))
+    }
 
-    override suspend fun postMobileMap(
-      url: String,
-      marshList: String,
-      marshUnderscore: String,
-      referer: String,
-    ): Response<ResponseBody> =
-      Response.success("<html></html>".toResponseBody("text/html".toMediaType()))
-
-    override suspend fun fetchMobileMap(
-      url: String,
-      marshListId: String,
-      marshUnderscore: String,
-    ): Response<ResponseBody> =
-      Response.success("<html></html>".toResponseBody("text/html".toMediaType()))
-
-    override suspend fun postPrepareMarkerBuss(
-      url: String,
-      marshUnderscore: String,
-      marshList: String,
-      xRequestedWith: String,
-      referer: String,
-    ): Response<ResponseBody> =
-      Response.success("[]".toResponseBody("application/json".toMediaType()))
-
-    override suspend fun getPrepareMarkerBuss(
-      url: String,
-      marshUnderscore: String,
-      marshList: String,
-      xRequestedWith: String,
-      referer: String,
-    ): Response<ResponseBody> =
-      Response.success("[]".toResponseBody("application/json".toMediaType()))
-
-    override suspend fun postPrepareSchemeTrack(
-      url: String,
-      marshUnderscore: String,
-      marshList: String,
-      xRequestedWith: String,
-      referer: String,
-    ): Response<ResponseBody> =
-      Response.success("[]".toResponseBody("application/json".toMediaType()))
-
-    override suspend fun getPrepareSchemeTrack(
-      url: String,
-      marshUnderscore: String,
-      marshList: String,
-      xRequestedWith: String,
-      referer: String,
-    ): Response<ResponseBody> =
-      Response.success("[]".toResponseBody("application/json".toMediaType()))
-
-    override suspend fun fetchMarshStops(
-      url: String,
-      marshListId: String,
-      marshUnderscore: String,
-    ): Response<ResponseBody> =
-      Response.success("<html></html>".toResponseBody("text/html".toMediaType()))
-
-    override suspend fun postDynamicUrl(
+    override suspend fun fetchDynamicGet(
       url: String,
       params: Map<String, String>,
-      xRequestedWith: String,
-      referer: String,
+      headers: Map<String, String>,
+    ): Response<ResponseBody> {
+      // Два борта: дальний на Филармонии и ближний прямо у ЖД вокзала (58.5833, 49.6385)
+      val json =
+        """
+        {
+          "bdata": {
+            "521": [
+              {"u": "far", "gosnum": "ДАЛЬНИЙ", "lat": 58.6184, "lon": 49.6582, "s": 40, "d": 180},
+              {"u": "near", "gosnum": "БЛИЖНИЙ", "lat": 58.5835, "lon": 49.6386, "s": 25, "d": 45}
+            ]
+          }
+        }
+        """.trimIndent()
+      return Response.success(json.toResponseBody("application/json".toMediaType()))
+    }
+
+    override suspend fun postDynamicForm(
+      url: String,
+      fields: Map<String, String>,
+      headers: Map<String, String>,
     ): Response<ResponseBody> =
       Response.success("[]".toResponseBody("application/json".toMediaType()))
 
-    override suspend fun fetchDynamicUrl(
+    override suspend fun postDynamicRaw(
       url: String,
-      params: Map<String, String>,
-      xRequestedWith: String,
-      referer: String,
+      body: RequestBody,
+      headers: Map<String, String>,
     ): Response<ResponseBody> =
-      Response.success("[]".toResponseBody("application/json".toMediaType()))
+      Response.success("{}".toResponseBody("application/json".toMediaType()))
   }
 
   private fun stubOverpassClient(): OverpassClient {
@@ -215,10 +184,12 @@ class MainTransitViewModelTest {
     val focus = AudioFocusController(context, logger)
     val audioEngine = SubBassAudioEngine(context, decoder, safMatcher, focus, logger)
     val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    val bustimeParser = BustimeParser(moshi)
     val transitRepo = TransitRepositoryImpl(
-      cdsService = StubCdsService(),
+      bustimeService = StubBustimeService(),
+      bustimeParser = bustimeParser,
+      bustimeSocketClient = BustimeSocketClient(OkHttpClient(), bustimeParser, logger),
       cookieJar = InMemoryCookieJar(),
-      parser = CdsResponseParser(moshi),
       overpassClient = stubOverpassClient(),
       overpassParser = OverpassRouteParser(moshi),
       cachedStopsDao = FakeStopsCacheDao(),
@@ -245,7 +216,7 @@ class MainTransitViewModelTest {
   }
 
   @Test
-  fun `viewModel switches transport type, toggles DSP mode, and clamps sliders`() = runTest {
+  fun `viewModel switches transport type, auto-selects nearest vehicle, and toggles DSP mode`() = runTest {
     val launcher = FakeLauncher()
     val vm = createViewModel(launcher)
     val collectorJob = launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -254,6 +225,11 @@ class MainTransitViewModelTest {
 
     advanceUntilIdle()
     assertEquals(TransportType.BUS, vm.uiState.value.telemetry.selectedType)
+
+    // Auto-select picks the vehicle nearest to ЖД вокзал (БЛИЖНИЙ)
+    vm.autoSelectNearestVehicle()
+    advanceUntilIdle()
+    assertEquals("БЛИЖНИЙ", vm.uiState.value.telemetry.selectedVehicle?.boardNumber)
 
     vm.selectTransportType(TransportType.TROLLEYBUS)
     advanceUntilIdle()
