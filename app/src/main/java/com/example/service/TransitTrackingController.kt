@@ -6,6 +6,7 @@ import com.example.data.logging.AppLogger
 import com.example.data.remote.CdsApiConfig
 import com.example.data.transit.TransitRepository
 import com.example.domain.geofence.GeofenceEngine
+import com.example.domain.model.BusStop
 import com.example.domain.model.ConnectionStatus
 import com.example.domain.model.DspOutputMode
 import com.example.domain.model.DspSettings
@@ -55,6 +56,9 @@ class TransitTrackingController @Inject constructor(
   val dspSettings: StateFlow<DspSettings> = _dspSettings.asStateFlow()
 
   private var trackingJob: Job? = null
+  private var schemeLoadJob: Job? = null
+  private var activeForwardStops: List<BusStop> = emptyList()
+  private var activeReverseStops: List<BusStop> = emptyList()
 
   init {
     scope.launch {
@@ -67,9 +71,9 @@ class TransitTrackingController @Inject constructor(
   }
 
   fun selectTransportType(type: TransportType) {
-    val routes = transitRepository.getRoutes(type)
-    _availableRoutes.value = routes
-    val defaultRoute = routes.firstOrNull()
+    val immediateRoutes = transitRepository.getRoutes(type)
+    _availableRoutes.value = immediateRoutes
+    val defaultRoute = immediateRoutes.firstOrNull { it.number == "21" } ?: immediateRoutes.firstOrNull()
     _telemetry.update {
       it.copy(
         selectedType = type,
@@ -80,22 +84,53 @@ class TransitTrackingController @Inject constructor(
     if (defaultRoute != null) {
       selectRoute(defaultRoute)
     }
+    scope.launch {
+      val liveMerged = transitRepository.loadActiveRoutes(type, _telemetry.value.isEmulationMode)
+      if (liveMerged.isNotEmpty() && _telemetry.value.selectedType == type) {
+        _availableRoutes.value = liveMerged
+      }
+    }
     logger.info("Transit", "Выбран тип транспорта: ${type.labelRu}")
   }
 
   fun selectRoute(route: TransitRoute) {
+    activeForwardStops = route.stops
+    activeReverseStops = route.stops.reversed().mapIndexed { i, s -> s.copy(orderIndex = i) }
+    geofenceEngine.reset(activeForwardStops, activeReverseStops)
+
     _telemetry.update {
       it.copy(
         selectedRoute = route,
-        currentStop = route.stops.firstOrNull(),
-        nextStop = route.stops.getOrNull(1) ?: route.stops.firstOrNull(),
+        currentStop = activeForwardStops.firstOrNull(),
+        nextStop = activeForwardStops.getOrNull(1) ?: activeForwardStops.firstOrNull(),
+        stopSchemeSource = "Загрузка схемы...",
         errorMessage = null,
       )
     }
-    geofenceEngine.reset(route.stops)
+
     if (_telemetry.value.isEmulationMode) {
       transitRepository.resetEmulation(route)
     }
+
+    schemeLoadJob?.cancel()
+    schemeLoadJob =
+      scope.launch {
+        val scheme = transitRepository.loadRouteStopScheme(route)
+        if (_telemetry.value.selectedRoute?.id == route.id) {
+          activeForwardStops = scheme.forwardStops
+          activeReverseStops = scheme.reverseStops
+          geofenceEngine.reset(activeForwardStops, activeReverseStops)
+          _telemetry.update {
+            it.copy(
+              selectedRoute = route.copy(stops = scheme.forwardStops),
+              currentStop = scheme.forwardStops.firstOrNull(),
+              nextStop = scheme.forwardStops.getOrNull(1) ?: scheme.forwardStops.firstOrNull(),
+              stopSchemeSource = scheme.sourceLabel,
+            )
+          }
+        }
+      }
+
     refreshVehiclesOnLine()
     logger.info("Transit", "Выбран маршрут №${route.number}: ${route.title}")
   }
@@ -105,9 +140,10 @@ class TransitTrackingController @Inject constructor(
       it.copy(
         selectedVehicle = vehicle,
         speedKmh = vehicle.speedKmh,
+        headingDeg = vehicle.headingDeg,
       )
     }
-    logger.info("Transit", "Выбран борт: ${vehicle.boardNumber}")
+    logger.info("Transit", "Выбран борт: ${vehicle.boardNumber} (азимут ${vehicle.headingDeg.toInt()}°)")
   }
 
   fun setEmulationMode(enabled: Boolean) {
@@ -126,10 +162,13 @@ class TransitTrackingController @Inject constructor(
     }
     if (enabled && currentRoute != null) {
       transitRepository.resetEmulation(currentRoute)
-      geofenceEngine.reset(currentRoute.stops)
+      geofenceEngine.reset(activeForwardStops.ifEmpty { currentRoute.stops }, activeReverseStops)
     }
     refreshVehiclesOnLine()
-    logger.info("Mode", if (enabled) "Включён режим эмуляции маршрута Кирова" else "Включён онлайн-опрос ЦДС Вятка")
+    logger.info(
+      "Mode",
+      if (enabled) "Включён режим эмуляции маршрута Кирова (тест дома)" else "Включён реальный API ЦДС ГПТ (m.cdsvyatka.com)",
+    )
   }
 
   fun refreshVehiclesOnLine() {
@@ -148,12 +187,14 @@ class TransitTrackingController @Inject constructor(
       _telemetry.update {
         it.copy(
           selectedVehicle = keptOrFirst,
-          errorMessage = result.errorMessage,
+          errorMessage = if (result.isEmptyLine) null else result.statusMessage,
+          lastAnnouncementText = if (result.isEmptyLine) (result.statusMessage ?: it.lastAnnouncementText) else it.lastAnnouncementText,
           connectionStatus =
             when {
               state.isEmulationMode && it.isTracking -> ConnectionStatus.EMULATION
+              result.isEmptyLine -> ConnectionStatus.EMPTY_LINE
               result.isLiveCds -> ConnectionStatus.ONLINE_CDS
-              result.errorMessage != null -> ConnectionStatus.ERROR_FALLBACK
+              result.statusMessage != null -> ConnectionStatus.ERROR_FALLBACK
               else -> it.connectionStatus
             },
         )
@@ -167,13 +208,14 @@ class TransitTrackingController @Inject constructor(
     val route = state.selectedRoute ?: return
     val initialVehicle =
       state.selectedVehicle
-        ?: transitRepository.getSimulatedVehicles(route).firstOrNull()
-        ?: return
+        ?: if (state.isEmulationMode) transitRepository.getSimulatedVehicles(route).firstOrNull() else null
 
+    val fwd = activeForwardStops.ifEmpty { route.stops }
+    val rev = activeReverseStops.ifEmpty { fwd.reversed().mapIndexed { i, s -> s.copy(orderIndex = i) } }
     if (state.isEmulationMode) {
-      transitRepository.resetEmulation(route)
+      transitRepository.resetEmulation(route.copy(stops = fwd))
     }
-    geofenceEngine.reset(route.stops)
+    geofenceEngine.reset(fwd, rev)
     audioEngine.updateSettings(_dspSettings.value)
     audioEngine.startStream()
 
@@ -187,7 +229,10 @@ class TransitTrackingController @Inject constructor(
         errorMessage = null,
       )
     }
-    logger.info("Tracking", "Запущен мониторинг маршрута №${route.number} (${initialVehicle.boardNumber})")
+    logger.info(
+      "Tracking",
+      "Старт мониторинга: №${route.number} (${initialVehicle?.boardNumber ?: "поиск борта на линии..."})",
+    )
 
     trackingJob =
       scope.launch {
@@ -198,12 +243,14 @@ class TransitTrackingController @Inject constructor(
           val activeVehicle = curState.selectedVehicle ?: trackedVehicle
 
           if (curState.isEmulationMode) {
-            trackedVehicle = transitRepository.stepEmulation(activeRoute, activeVehicle)
+            val simVehicle = activeVehicle ?: transitRepository.getSimulatedVehicles(activeRoute).first()
+            trackedVehicle = transitRepository.stepEmulation(activeRoute.copy(stops = fwd), simVehicle)
             evaluateAndUpdate(
               route = activeRoute,
               vehicle = trackedVehicle,
               status = ConnectionStatus.EMULATION,
               error = null,
+              isLiveMode = false,
             )
             delay(1_500L)
           } else {
@@ -211,20 +258,34 @@ class TransitTrackingController @Inject constructor(
             if (result.vehicles.isNotEmpty()) {
               _availableVehicles.value = result.vehicles
               val matched =
-                result.vehicles.firstOrNull { it.id == activeVehicle.id }
-                  ?: result.vehicles.first()
+                if (activeVehicle != null) {
+                  result.vehicles.firstOrNull {
+                    it.id == activeVehicle.id || it.boardNumber == activeVehicle.boardNumber
+                  } ?: result.vehicles.first()
+                } else {
+                  result.vehicles.first()
+                }
               trackedVehicle = matched
               evaluateAndUpdate(
                 route = activeRoute,
                 vehicle = matched,
                 status = ConnectionStatus.ONLINE_CDS,
                 error = null,
+                isLiveMode = true,
               )
             } else {
               _telemetry.update {
                 it.copy(
-                  connectionStatus = ConnectionStatus.ERROR_FALLBACK,
-                  errorMessage = result.errorMessage ?: "Нет активных машин на линии ЦДС",
+                  connectionStatus =
+                    if (result.isEmptyLine) ConnectionStatus.EMPTY_LINE else ConnectionStatus.ERROR_FALLBACK,
+                  errorMessage =
+                    if (result.isEmptyLine) null else (result.statusMessage ?: "Нет активных машин на маршруте №${activeRoute.number}"),
+                  lastAnnouncementText =
+                    if (result.isEmptyLine) {
+                      result.statusMessage ?: "На маршруте №${activeRoute.number} сейчас 0 активных бортов (рейсы завершены)"
+                    } else {
+                      it.lastAnnouncementText
+                    },
                 )
               }
             }
@@ -239,21 +300,33 @@ class TransitTrackingController @Inject constructor(
     vehicle: VehicleUnit,
     status: ConnectionStatus,
     error: String?,
+    isLiveMode: Boolean,
   ) {
     val cfg = _dspSettings.value
     val eval =
       geofenceEngine.evaluate(
         vehicleLat = vehicle.latitude,
         vehicleLon = vehicle.longitude,
+        headingDeg = vehicle.headingDeg,
+        speedKmh = vehicle.speedKmh,
         arrivalRadiusMeters = cfg.arrivalRadiusMeters.toDouble(),
         departureRadiusMeters = cfg.departureRadiusMeters.toDouble(),
+        alignByAzimuth = isLiveMode,
       )
+
+    if (eval != null && isLiveMode) {
+      logger.net(
+        "GPS",
+        "${vehicle.boardNumber}: (${String.format("%.5f", vehicle.latitude)}, ${String.format("%.5f", vehicle.longitude)}) " +
+          "${vehicle.speedKmh.toInt()} км/ч азимут ${vehicle.headingDeg.toInt()}° -> до «${eval.currentStop.name}»: ${eval.distanceMeters.toInt()} м",
+      )
+    }
 
     if (eval?.announcement != null) {
       val event = eval.announcement
       logger.geo(
         "Geofence",
-        "${eval.phase.labelRu}: ${event.spokenText} (dist=${eval.distanceMeters.toInt()}м)",
+        "${eval.direction.labelRu} • ${eval.phase.labelRu}: ${event.spokenText} (${eval.distanceMeters.toInt()} м)",
       )
       audioEngine.announceEvent(event, cfg)
     }
@@ -262,10 +335,12 @@ class TransitTrackingController @Inject constructor(
       prev.copy(
         selectedVehicle = vehicle,
         connectionStatus = status,
+        activeDirection = eval?.direction ?: prev.activeDirection,
         currentStop = eval?.currentStop ?: prev.currentStop ?: route.stops.firstOrNull(),
         nextStop = eval?.nextStop ?: prev.nextStop,
         distanceToTargetMeters = eval?.distanceMeters ?: prev.distanceToTargetMeters,
         speedKmh = vehicle.speedKmh,
+        headingDeg = vehicle.headingDeg,
         geofencePhase = eval?.phase ?: prev.geofencePhase,
         lastAnnouncementText = eval?.announcement?.spokenText ?: prev.lastAnnouncementText,
         lastUpdatedMillis = System.currentTimeMillis(),

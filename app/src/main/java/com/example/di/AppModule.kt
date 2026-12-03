@@ -3,11 +3,13 @@ package com.example.di
 import android.content.Context
 import androidx.room.Room
 import com.example.data.local.db.AppDatabase
+import com.example.data.local.db.CachedRouteStopsDao
 import com.example.data.local.db.DspPresetDao
 import com.example.data.presets.PresetRepository
 import com.example.data.presets.PresetRepositoryImpl
 import com.example.data.remote.CdsApiConfig
 import com.example.data.remote.CdsVyatkaService
+import com.example.data.remote.InMemoryCookieJar
 import com.example.data.transit.TransitRepository
 import com.example.data.transit.TransitRepositoryImpl
 import com.example.service.AndroidTrackingServiceLauncher
@@ -25,6 +27,7 @@ import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import java.util.concurrent.TimeUnit
+import javax.inject.Named
 import javax.inject.Singleton
 
 @Module
@@ -40,17 +43,55 @@ object NetworkAndDatabaseModule {
 
   @Provides
   @Singleton
-  fun provideOkHttpClient(): OkHttpClient {
+  fun provideCookieJar(): InMemoryCookieJar = InMemoryCookieJar()
+
+  @Provides
+  @Singleton
+  fun provideOkHttpClient(cookieJar: InMemoryCookieJar): OkHttpClient {
     val logging =
       HttpLoggingInterceptor().apply {
         level = HttpLoggingInterceptor.Level.BASIC
       }
     return OkHttpClient.Builder()
+      .cookieJar(cookieJar)
+      .followRedirects(true)
+      .followSslRedirects(true)
       .connectTimeout(CdsApiConfig.CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
       .readTimeout(CdsApiConfig.READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+      .addInterceptor { chain ->
+        val req = chain.request()
+        val isCdsHost = req.url.host.contains("cdsvyatka.com", ignoreCase = true)
+        val builder = req.newBuilder()
+        if (isCdsHost) {
+          if (req.header("User-Agent") == null) {
+            builder.header("User-Agent", CdsApiConfig.USER_AGENT_BROWSER)
+          }
+          if (req.header("Referer") == null) {
+            builder.header("Referer", CdsApiConfig.URL_MAIN_PORTAL)
+          }
+        }
+        chain.proceed(builder.build())
+      }
       .addInterceptor(logging)
       .build()
   }
+
+  @Provides
+  @Singleton
+  @Named("overpass")
+  fun provideOverpassOkHttpClient(): OkHttpClient =
+    OkHttpClient.Builder()
+      .connectTimeout(CdsApiConfig.CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
+      .readTimeout(25L, TimeUnit.SECONDS)
+      .addInterceptor { chain ->
+        val req =
+          chain.request().newBuilder()
+            .header("User-Agent", CdsApiConfig.USER_AGENT_OVERPASS)
+            .header("Accept", "*/*")
+            .build()
+        chain.proceed(req)
+      }
+      .build()
 
   @Provides
   @Singleton
@@ -73,10 +114,16 @@ object NetworkAndDatabaseModule {
       context,
       AppDatabase::class.java,
       "kirov_transit_dsp.db",
-    ).fallbackToDestructiveMigration(dropAllTables = true).build()
+    )
+      .addMigrations(AppDatabase.MIGRATION_1_2)
+      .fallbackToDestructiveMigration(dropAllTables = true)
+      .build()
 
   @Provides
   fun provideDspPresetDao(db: AppDatabase): DspPresetDao = db.dspPresetDao()
+
+  @Provides
+  fun provideCachedRouteStopsDao(db: AppDatabase): CachedRouteStopsDao = db.cachedRouteStopsDao()
 }
 
 @Module

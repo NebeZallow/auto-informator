@@ -7,6 +7,8 @@ import com.example.audio.SubBassAudioEngine
 import com.example.audio.decode.PcmAudioDecoder
 import com.example.audio.decode.SafAudioMatcher
 import com.example.data.local.backup.PresetJsonSerializer
+import com.example.data.local.db.CachedRouteStopsDao
+import com.example.data.local.db.CachedRouteStopsEntity
 import com.example.data.local.db.DspPresetDao
 import com.example.data.local.db.DspPresetEntity
 import com.example.data.local.prefs.DspPreferencesDataSource
@@ -14,6 +16,9 @@ import com.example.data.logging.AppLogger
 import com.example.data.presets.PresetRepositoryImpl
 import com.example.data.remote.CdsResponseParser
 import com.example.data.remote.CdsVyatkaService
+import com.example.data.remote.InMemoryCookieJar
+import com.example.data.remote.OverpassClient
+import com.example.data.remote.OverpassRouteParser
 import com.example.data.transit.KirovRoutesCatalog
 import com.example.data.transit.RouteEmulator
 import com.example.data.transit.TransitRepositoryImpl
@@ -29,7 +34,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -37,7 +41,11 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response as OkHttpResponse
 import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
@@ -84,23 +92,48 @@ class MainTransitViewModelTest {
     }
   }
 
+  private class FakeStopsCacheDao : CachedRouteStopsDao {
+    private val map = mutableMapOf<String, CachedRouteStopsEntity>()
+    override suspend fun getRouteStops(routeId: String): CachedRouteStopsEntity? = map[routeId]
+    override suspend fun saveRouteStops(entity: CachedRouteStopsEntity) {
+      map[entity.routeId] = entity
+    }
+    override suspend fun clearAll() = map.clear()
+  }
+
   private class StubCdsService : CdsVyatkaService {
-    override suspend fun fetchVehicles(
+    override suspend fun fetchMainPortal(url: String): Response<ResponseBody> =
+      Response.success("<html></html>".toResponseBody("text/html".toMediaType()))
+
+    override suspend fun fetchMarshStops(url: String, marshListId: String): Response<ResponseBody> =
+      Response.success("<html></html>".toResponseBody("text/html".toMediaType()))
+
+    override suspend fun fetchMobileMap(url: String, marshListId: String): Response<ResponseBody> =
+      Response.success("<html></html>".toResponseBody("text/html".toMediaType()))
+
+    override suspend fun fetchDynamicUrl(
       url: String,
-      routeNumber: String,
-      transportTypeCode: String,
-      headers: Map<String, String>,
+      params: Map<String, String>,
     ): Response<ResponseBody> =
       Response.success("[]".toResponseBody("application/json".toMediaType()))
+  }
 
-    override suspend fun fetchRoutesCatalog(url: String, headers: Map<String, String>) =
-      Response.success("{}".toResponseBody("application/json".toMediaType()))
-
-    override suspend fun fetchRouteStops(
-      url: String,
-      routeNumber: String,
-      headers: Map<String, String>,
-    ) = Response.success("[]".toResponseBody("application/json".toMediaType()))
+  private fun stubOverpassClient(): OverpassClient {
+    val okHttp =
+      OkHttpClient.Builder()
+        .addInterceptor(
+          Interceptor { chain ->
+            OkHttpResponse.Builder()
+              .request(chain.request())
+              .protocol(Protocol.HTTP_1_1)
+              .code(200)
+              .message("OK")
+              .body("{}".toResponseBody("application/json".toMediaType()))
+              .build()
+          }
+        )
+        .build()
+    return OverpassClient(okHttp)
   }
 
   @Before
@@ -123,7 +156,12 @@ class MainTransitViewModelTest {
     val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
     val transitRepo = TransitRepositoryImpl(
       cdsService = StubCdsService(),
+      cookieJar = InMemoryCookieJar(),
       parser = CdsResponseParser(moshi),
+      overpassClient = stubOverpassClient(),
+      overpassParser = OverpassRouteParser(moshi),
+      cachedStopsDao = FakeStopsCacheDao(),
+      moshi = moshi,
       catalog = KirovRoutesCatalog(),
       emulator = RouteEmulator(),
       logger = logger,
@@ -168,8 +206,8 @@ class MainTransitViewModelTest {
     assertTrue(initialMode != toggledMode)
     assertEquals(DspOutputMode.BASS_ONLY, toggledMode)
 
-    vm.updateLowPassCutoff(120f) // Should clamp to 100 Hz max
-    vm.updateSubBassBoost(30f) // Should clamp to 24 dB max
+    vm.updateLowPassCutoff(120f)
+    vm.updateSubBassBoost(30f)
     advanceUntilIdle()
     assertEquals(100f, vm.uiState.value.dspSettings.lowPassCutoffHz, 0.01f)
     assertEquals(24f, vm.uiState.value.dspSettings.subBassBoostDb, 0.01f)

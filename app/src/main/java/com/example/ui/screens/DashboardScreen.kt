@@ -243,13 +243,56 @@ private fun TransitSelectionCard(
         }
       }
 
-      // Выбор маршрута Кирова
+      // Выбор маршрута Кирова (быстрые чипсы + полный выпадающий список 1–702, К46, К53, Т1–Т8)
+      var routeMenuExpanded by remember { mutableStateOf(false) }
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-          text = "МАРШРУТ Г. КИРОВА",
-          style = MaterialTheme.typography.labelSmall,
-          color = TextMuted,
-        )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Text(
+            text = "МАРШРУТ Г. КИРОВА (${state.routes.size})",
+            style = MaterialTheme.typography.labelSmall,
+            color = TextMuted,
+          )
+          Box {
+            OutlinedButton(
+              onClick = { routeMenuExpanded = true },
+              modifier = Modifier.testTag("route_dropdown_button"),
+              shape = RoundedCornerShape(10.dp),
+              border = BorderStroke(1.dp, StudioBorder),
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+              Text(
+                text = "Все маршруты",
+                style = MaterialTheme.typography.labelMedium,
+                color = LedAmber,
+              )
+              Icon(
+                imageVector = Icons.Rounded.ArrowDropDown,
+                contentDescription = "Список всех маршрутов Кирова",
+                tint = LedAmber,
+              )
+            }
+            DropdownMenu(
+              expanded = routeMenuExpanded,
+              onDismissRequest = { routeMenuExpanded = false },
+            ) {
+              state.routes.forEach { route ->
+                DropdownMenuItem(
+                  text = {
+                    Text("№${route.number} • ${route.title}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  },
+                  onClick = {
+                    onSelectRoute(route)
+                    routeMenuExpanded = false
+                  },
+                )
+              }
+            }
+          }
+        }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           items(state.routes, key = { it.id }) { route ->
             val selected = route.id == telemetry.selectedRoute?.id
@@ -315,14 +358,14 @@ private fun TransitSelectionCard(
           ) {
             if (state.vehicles.isEmpty()) {
               DropdownMenuItem(
-                text = { Text("Нет машин на линии (включите эмуляцию)") },
+                text = { Text("Нет машин на линии или сервер ЦДС недоступен") },
                 onClick = { vehicleMenuExpanded = false },
               )
             } else {
               state.vehicles.forEach { vehicle ->
                 DropdownMenuItem(
                   text = {
-                    Text("${vehicle.boardNumber} • ${vehicle.speedKmh.toInt()} км/ч")
+                    Text("${vehicle.boardNumber} • ${vehicle.speedKmh.toInt()} км/ч • ${vehicle.headingDeg.toInt()}°")
                   },
                   onClick = {
                     onSelectVehicle(vehicle)

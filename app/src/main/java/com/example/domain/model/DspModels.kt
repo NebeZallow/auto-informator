@@ -20,7 +20,7 @@ data class DspSettings(
   val keepAliveAmplitude: Float = 0.008f, // Subtle 15 Hz sine to prevent JBL Flip 5 auto-sleep
   val ttsPitch: Float = 0.72f, // Low solid male voice pitch (0.5..1.2)
   val ttsRate: Float = 0.92f, // Controlled transit announcer cadence (0.7..1.2)
-  val arrivalRadiusMeters: Float = 38.0f, // 35..40 m geofence entry
-  val departureRadiusMeters: Float = 50.0f, // > 50 m geofence exit
+  val arrivalRadiusMeters: Float = 40.0f, // <= 40 m geofence entry
+  val departureRadiusMeters: Float = 55.0f, // > 55 m geofence exit
   val customAudioFolderUri: String? = null,
 )

@@ -73,6 +73,7 @@ fun LedTransitBoard(
   val statusColor by animateColorAsState(
     targetValue = when (telemetry.connectionStatus) {
       ConnectionStatus.ONLINE_CDS -> SignalEmerald
+      ConnectionStatus.EMPTY_LINE -> LedAmber
       ConnectionStatus.EMULATION -> StudioCyan
       ConnectionStatus.CONNECTING -> LedAmber
       ConnectionStatus.ERROR_FALLBACK -> BassCrimson
@@ -276,23 +277,40 @@ fun LedTransitBoard(
           Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
           ) {
+            Row(
+              modifier = Modifier.weight(1f),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Text(
+                text = "СЛЕД:",
+                style = MaterialTheme.typography.labelMedium,
+                color = TextMuted,
+              )
+              Text(
+                text = telemetry.nextStop?.name ?: "—",
+                fontFamily = MonoLedFontFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = 15.sp,
+                color = StudioCyan,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
             Text(
-              text = "СЛЕД:",
-              style = MaterialTheme.typography.labelMedium,
+              text = "${telemetry.activeDirection.labelRu} • ${telemetry.headingDeg.toInt()}°",
+              style = MaterialTheme.typography.labelSmall,
               color = TextMuted,
             )
-            Text(
-              text = telemetry.nextStop?.name ?: "—",
-              fontFamily = MonoLedFontFamily,
-              fontWeight = FontWeight.Medium,
-              fontSize = 15.sp,
-              color = StudioCyan,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
           }
+
+          Text(
+            text = "Схема: ${telemetry.stopSchemeSource}",
+            style = MaterialTheme.typography.labelSmall,
+            color = TextMuted,
+          )
         }
 
         // Нижняя строка телеметрии: дистанция (м), скорость (км/ч) и последнее объявление

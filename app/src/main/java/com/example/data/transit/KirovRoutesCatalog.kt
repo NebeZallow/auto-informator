@@ -8,102 +8,94 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Справочник маршрутов и реальных координат остановок г. Кирова
- * для работы автоинформатора, геозонирования и встроенного режима эмуляции.
+ * Полный справочник действующих маршрутов общественного транспорта г. Кирова
+ * (автобусы 1–702, ночные/спецрейсы К46, К53 и троллейбусы Т1–Т8),
+ * а также базовые координаты остановок для офлайн-резерва и режима эмуляции.
  */
 @Singleton
 class KirovRoutesCatalog @Inject constructor() {
 
   private val centralKirovStops = listOf(
-    BusStop(
-      id = "stop_zd_vokzal",
-      name = "ЖД вокзал",
-      latitude = 58.583344,
-      longitude = 49.638512,
-      orderIndex = 0,
-    ),
-    BusStop(
-      id = "stop_tsum",
-      name = "ЦУМ",
-      latitude = 58.597352,
-      longitude = 49.663189,
-      orderIndex = 1,
-    ),
-    BusStop(
-      id = "stop_filarmonia",
-      name = "Филармония",
-      latitude = 58.599723,
-      longitude = 49.679114,
-      orderIndex = 2,
-    ),
-    BusStop(
-      id = "stop_teatralnaya",
-      name = "Театральная площадь",
-      latitude = 58.603511,
-      longitude = 49.667151,
-      orderIndex = 3,
-    ),
-    BusStop(
-      id = "stop_oktyabrsky",
-      name = "Октябрьский проспект",
-      latitude = 58.618455,
-      longitude = 49.658210,
-      orderIndex = 4,
-    ),
+    BusStop("stop_zd_vokzal", "ЖД вокзал", 58.583344, 49.638512, 0),
+    BusStop("stop_tsum", "ЦУМ", 58.597352, 49.663189, 1),
+    BusStop("stop_filarmonia", "Филармония", 58.599723, 49.679114, 2),
+    BusStop("stop_teatralnaya", "Театральная площадь", 58.603511, 49.667151, 3),
+    BusStop("stop_oktyabrsky", "Октябрьский проспект", 58.618455, 49.658210, 4),
   )
 
-  private val route1Stops = listOf(
-    centralKirovStops[0].copy(orderIndex = 0),
-    centralKirovStops[1].copy(orderIndex = 1),
-    centralKirovStops[3].copy(orderIndex = 2),
-    centralKirovStops[4].copy(orderIndex = 3),
+  private val kirovBusDefinitions: List<Pair<String, String>> = listOf(
+    "1" to "ТЭЦ-4 — Автовокзал — ЖД вокзал — Ипподром",
+    "2" to "Порошино — Театральная пл. — Центр",
+    "3" to "ЖД вокзал — ул. Ленина — Нововятский район",
+    "5" to "ул. Андрея Упита — Октябрьский пр. — ЮЗР",
+    "8" to "Кольцевой маршрут (Центр — ЮЗР)",
+    "9" to "ул. Производственная — Центр — ул. Профсоюзная",
+    "10" to "ул. Мебельщиков — Театральная пл. — ОДНТ",
+    "11" to "ул. Ленина — Солнечный берег",
+    "12" to "Филейка — Центр — ул. Воровского",
+    "14" to "ул. Лепсе — Театральная пл. — Чистые Пруды",
+    "15" to "ул. Производственная — Филейка",
+    "16" to "Авитек — Центр — Коминтерн",
+    "19" to "ТЭЦ-5 — Филейка",
+    "20" to "ул. Свердлова — ЮЗР",
+    "21" to "ЖД вокзал — Театральная пл. — ОДНТ",
+    "22" to "Коминтерн — Филейка — Центр",
+    "23" to "ул. Ленина — Театральная пл. — Филармония",
+    "26" to "ул. Производственная — ул. Ленина",
+    "33" to "ул. Дзержинского — Солнечный берег",
+    "38" to "Чистые Пруды — Центр — Филейка",
+    "39" to "Кольцевой (Центр — Филейка — ЮЗР)",
+    "44" to "Сошени — Нововятск — ЖД вокзал",
+    "46" to "Пл. XX партсъезда — Нововятск",
+    "К46" to "Пл. XX партсъезда — Механический завод (вечерний)",
+    "47" to "ул. Лепсе — Радужный",
+    "50" to "ул. Московская — Филейка",
+    "51" to "ЖД вокзал — пл. XX партсъезда",
+    "52" to "Радужный — Нововятск — Центр",
+    "53" to "Завод Сельмаш — ЖД вокзал — пл. XX партсъезда",
+    "К53" to "Пл. XX партсъезда — ЖД вокзал / Дороничи",
+    "54" to "ул. Воровского — ул. Ленина — Радужный",
+    "55" to "Метроград — Центр — Солнечный берег",
+    "61" to "Зональный институт — ЮЗР",
+    "67" to "ул. Упита — ЦУМ — Зональный институт",
+    "70" to "ул. Строителей — Центр — Филейка",
+    "74" to "ул. Советская — ул. Производственная",
+    "84" to "мкр. Озерки — Центр — Филейка",
+    "87" to "Нововятск — ул. Ленина — ЮЗР",
+    "90" to "ул. Слободская — Центр — ул. Производственная",
+    "101" to "Киров — Лянгасово (пригородный)",
+    "103" to "Киров — Слободской",
+    "116" to "Киров — Дороничи / Победилово",
+    "129" to "Киров — Костино",
+    "702" to "Пригородное направление 702 (ЦДС Киров)",
   )
 
-  private val trolley8Stops = listOf(
-    centralKirovStops[4].copy(orderIndex = 0),
-    centralKirovStops[3].copy(orderIndex = 1),
-    centralKirovStops[2].copy(orderIndex = 2),
-    centralKirovStops[1].copy(orderIndex = 3),
-    centralKirovStops[0].copy(orderIndex = 4),
+  private val kirovTrolleyDefinitions: List<Pair<String, String>> = listOf(
+    "Т1" to "Завод «Сельмаш» — Площадь XX партсъезда",
+    "Т3" to "ул. Чапаева — Площадь XX партсъезда",
+    "Т4" to "ул. Чапаева — Площадь Лепсе — XX партсъезда",
+    "Т7" to "ул. Московская — Центральный рынок",
+    "Т8" to "ул. Московская — пр. Строителей (кольцевой)",
   )
 
-  val routes: List<TransitRoute> = listOf(
-    TransitRoute(
-      id = "bus_21",
-      number = "21",
-      title = "ЖД вокзал — Театральная пл. — Октябрьский пр.",
-      transportType = TransportType.BUS,
-      stops = centralKirovStops,
-    ),
-    TransitRoute(
-      id = "bus_1",
-      number = "1",
-      title = "ЖД вокзал — ЦУМ — Октябрьский проспект",
-      transportType = TransportType.BUS,
-      stops = route1Stops,
-    ),
-    TransitRoute(
-      id = "bus_23",
-      number = "23",
-      title = "Центральный узел • Филармония — Театральная пл.",
-      transportType = TransportType.BUS,
-      stops = centralKirovStops.reversed().mapIndexed { idx, s -> s.copy(orderIndex = idx) },
-    ),
-    TransitRoute(
-      id = "trolley_1",
-      number = "1",
-      title = "Троллейбус №1 • ЖД вокзал — Театральная пл.",
-      transportType = TransportType.TROLLEYBUS,
-      stops = centralKirovStops,
-    ),
-    TransitRoute(
-      id = "trolley_8",
-      number = "8",
-      title = "Троллейбус №8 • Октябрьский пр. — ЖД вокзал",
-      transportType = TransportType.TROLLEYBUS,
-      stops = trolley8Stops,
-    ),
-  )
+  val routes: List<TransitRoute> =
+    kirovBusDefinitions.map { (num, title) ->
+      TransitRoute(
+        id = "bus_${num.lowercase()}",
+        number = num,
+        title = title,
+        transportType = TransportType.BUS,
+        stops = centralKirovStops,
+      )
+    } + kirovTrolleyDefinitions.map { (num, title) ->
+      TransitRoute(
+        id = "trolley_${num.lowercase()}",
+        number = num,
+        title = title,
+        transportType = TransportType.TROLLEYBUS,
+        stops = centralKirovStops,
+      )
+    }
 
   fun getRoutesByType(type: TransportType): List<TransitRoute> =
     routes.filter { it.transportType == type }
@@ -115,6 +107,7 @@ class KirovRoutesCatalog @Inject constructor() {
         VehicleUnit(
           id = "${route.id}_sim_1",
           boardNumber = "А 405 КВ 43 (Эмулятор)",
+          garageNumber = "142",
           routeId = route.id,
           routeNumber = route.number,
           transportType = TransportType.BUS,
@@ -128,6 +121,7 @@ class KirovRoutesCatalog @Inject constructor() {
         VehicleUnit(
           id = "${route.id}_sim_2",
           boardNumber = "В 712 МН 43 (Эмулятор)",
+          garageNumber = "208",
           routeId = route.id,
           routeNumber = route.number,
           transportType = TransportType.BUS,
@@ -144,6 +138,7 @@ class KirovRoutesCatalog @Inject constructor() {
         VehicleUnit(
           id = "${route.id}_sim_1",
           boardNumber = "Троллейбус №318 (Эмулятор)",
+          garageNumber = "318",
           routeId = route.id,
           routeNumber = route.number,
           transportType = TransportType.TROLLEYBUS,
@@ -157,6 +152,7 @@ class KirovRoutesCatalog @Inject constructor() {
         VehicleUnit(
           id = "${route.id}_sim_2",
           boardNumber = "Троллейбус №402 (Эмулятор)",
+          garageNumber = "402",
           routeId = route.id,
           routeNumber = route.number,
           transportType = TransportType.TROLLEYBUS,
