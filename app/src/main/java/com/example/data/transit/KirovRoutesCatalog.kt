@@ -74,9 +74,84 @@ class KirovRoutesCatalog @Inject constructor() {
     "Т1" to "Завод «Сельмаш» — Площадь XX партсъезда",
     "Т3" to "ул. Чапаева — Площадь XX партсъезда",
     "Т4" to "ул. Чапаева — Площадь Лепсе — XX партсъезда",
+    "Т5" to "ул. Московская — Площадь XX партсъезда",
     "Т7" to "ул. Московская — Центральный рынок",
     "Т8" to "ул. Московская — пр. Строителей (кольцевой)",
   )
+
+  /**
+   * Встроенный справочник-фолбэк внутренних ID маршрутов ЦДС Кирова (`marsh_list`):
+   * - Автобусы: `1000 + номер` (№1 -> 1001, №12 -> 1012, №21 -> 1021, №23 -> 1023, №90 -> 1090 и т.д.)
+   * - Троллейбусы: `2000 + номер` (Т1 -> 2001, Т3 -> 2003, Т4 -> 2004, Т5 -> 2005, Т7 -> 2007, Т8 -> 2008)
+   */
+  private val explicitCdsInternalIds: Map<String, String> = mapOf(
+    "BUS_1" to "1001",
+    "BUS_2" to "1002",
+    "BUS_3" to "1003",
+    "BUS_5" to "1005",
+    "BUS_8" to "1008",
+    "BUS_9" to "1009",
+    "BUS_10" to "1010",
+    "BUS_11" to "1011",
+    "BUS_12" to "1012",
+    "BUS_14" to "1014",
+    "BUS_15" to "1015",
+    "BUS_16" to "1016",
+    "BUS_19" to "1019",
+    "BUS_20" to "1020",
+    "BUS_21" to "1021",
+    "BUS_22" to "1022",
+    "BUS_23" to "1023",
+    "BUS_26" to "1026",
+    "BUS_33" to "1033",
+    "BUS_38" to "1038",
+    "BUS_39" to "1039",
+    "BUS_44" to "1044",
+    "BUS_46" to "1046",
+    "BUS_К46" to "1046",
+    "BUS_47" to "1047",
+    "BUS_50" to "1050",
+    "BUS_51" to "1051",
+    "BUS_52" to "1052",
+    "BUS_53" to "1053",
+    "BUS_К53" to "1053",
+    "BUS_54" to "1054",
+    "BUS_55" to "1055",
+    "BUS_61" to "1061",
+    "BUS_67" to "1067",
+    "BUS_70" to "1070",
+    "BUS_74" to "1074",
+    "BUS_84" to "1084",
+    "BUS_87" to "1087",
+    "BUS_90" to "1090",
+    "BUS_101" to "1101",
+    "BUS_103" to "1103",
+    "BUS_116" to "1116",
+    "BUS_129" to "1129",
+    "BUS_702" to "1702",
+    "TROLLEY_Т1" to "2001",
+    "TROLLEY_Т3" to "2003",
+    "TROLLEY_Т4" to "2004",
+    "TROLLEY_Т5" to "2005",
+    "TROLLEY_Т7" to "2007",
+    "TROLLEY_Т8" to "2008",
+  )
+
+  fun resolveFallbackCdsId(routeNumber: String, type: TransportType): String {
+    val cleanNum = routeNumber.trim().uppercase()
+      .replace('T', 'Т')
+      .replace('K', 'К')
+    val key = "${type.apiCode}_$cleanNum"
+    explicitCdsInternalIds[key]?.let { return it }
+
+    val digits = cleanNum.filter { it.isDigit() }.toIntOrNull()
+    return when {
+      type == TransportType.TROLLEYBUS && digits != null -> (2000 + digits).toString()
+      type == TransportType.BUS && digits != null && digits < 1000 -> (1000 + digits).toString()
+      type == TransportType.BUS && digits != null -> digits.toString()
+      else -> "1001"
+    }
+  }
 
   val routes: List<TransitRoute> =
     kirovBusDefinitions.map { (num, title) ->
@@ -86,6 +161,7 @@ class KirovRoutesCatalog @Inject constructor() {
         title = title,
         transportType = TransportType.BUS,
         stops = centralKirovStops,
+        cdsInternalId = resolveFallbackCdsId(num, TransportType.BUS),
       )
     } + kirovTrolleyDefinitions.map { (num, title) ->
       TransitRoute(
@@ -94,6 +170,7 @@ class KirovRoutesCatalog @Inject constructor() {
         title = title,
         transportType = TransportType.TROLLEYBUS,
         stops = centralKirovStops,
+        cdsInternalId = resolveFallbackCdsId(num, TransportType.TROLLEYBUS),
       )
     }
 

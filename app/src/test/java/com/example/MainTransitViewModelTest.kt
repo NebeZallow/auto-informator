@@ -105,15 +105,77 @@ class MainTransitViewModelTest {
     override suspend fun fetchMainPortal(url: String): Response<ResponseBody> =
       Response.success("<html></html>".toResponseBody("text/html".toMediaType()))
 
-    override suspend fun fetchMarshStops(url: String, marshListId: String): Response<ResponseBody> =
+    override suspend fun postMobileMap(
+      url: String,
+      marshList: String,
+      marshUnderscore: String,
+      referer: String,
+    ): Response<ResponseBody> =
       Response.success("<html></html>".toResponseBody("text/html".toMediaType()))
 
-    override suspend fun fetchMobileMap(url: String, marshListId: String): Response<ResponseBody> =
+    override suspend fun fetchMobileMap(
+      url: String,
+      marshListId: String,
+      marshUnderscore: String,
+    ): Response<ResponseBody> =
       Response.success("<html></html>".toResponseBody("text/html".toMediaType()))
+
+    override suspend fun postPrepareMarkerBuss(
+      url: String,
+      marshUnderscore: String,
+      marshList: String,
+      xRequestedWith: String,
+      referer: String,
+    ): Response<ResponseBody> =
+      Response.success("[]".toResponseBody("application/json".toMediaType()))
+
+    override suspend fun getPrepareMarkerBuss(
+      url: String,
+      marshUnderscore: String,
+      marshList: String,
+      xRequestedWith: String,
+      referer: String,
+    ): Response<ResponseBody> =
+      Response.success("[]".toResponseBody("application/json".toMediaType()))
+
+    override suspend fun postPrepareSchemeTrack(
+      url: String,
+      marshUnderscore: String,
+      marshList: String,
+      xRequestedWith: String,
+      referer: String,
+    ): Response<ResponseBody> =
+      Response.success("[]".toResponseBody("application/json".toMediaType()))
+
+    override suspend fun getPrepareSchemeTrack(
+      url: String,
+      marshUnderscore: String,
+      marshList: String,
+      xRequestedWith: String,
+      referer: String,
+    ): Response<ResponseBody> =
+      Response.success("[]".toResponseBody("application/json".toMediaType()))
+
+    override suspend fun fetchMarshStops(
+      url: String,
+      marshListId: String,
+      marshUnderscore: String,
+    ): Response<ResponseBody> =
+      Response.success("<html></html>".toResponseBody("text/html".toMediaType()))
+
+    override suspend fun postDynamicUrl(
+      url: String,
+      params: Map<String, String>,
+      xRequestedWith: String,
+      referer: String,
+    ): Response<ResponseBody> =
+      Response.success("[]".toResponseBody("application/json".toMediaType()))
 
     override suspend fun fetchDynamicUrl(
       url: String,
       params: Map<String, String>,
+      xRequestedWith: String,
+      referer: String,
     ): Response<ResponseBody> =
       Response.success("[]".toResponseBody("application/json".toMediaType()))
   }

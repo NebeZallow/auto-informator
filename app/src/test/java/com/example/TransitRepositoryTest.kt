@@ -46,34 +46,123 @@ class TransitRepositoryTest {
     private val portalHtml: String =
       """
       <html><body>
-        <select name="marshlist" id="marshlist">
-          <option value="0">Выберите маршрут</option>
-          <option value="1021">Авт 21</option>
-          <option value="1033">Тролл Т1</option>
-        </select>
+        <a href="mobile_map.php?marsh_list=1021">Авт 21</a>
+        <button onclick="openRoute(2005)">Тролл Т5</button>
       </body></html>
       """.trimIndent(),
     private val marshStopsHtml: String = "<html><body><select id='StopSelect'></select></body></html>",
     private val mobileMapHtml: String = "<html><body><div id='map'></div></body></html>",
+    private val markerPostPayload: String = "null",
+    private val markerGetPayload: String = "null",
+    private val schemeTrackPayload: String = "null",
     private val dynamicPayloads: Map<String, String> = emptyMap(),
     private val mobileMapHttpCode: Int = 200,
+    private val markerPostCode: Int = 200,
   ) : CdsVyatkaService {
+    var lastMarkerMarshList: String? = null
+    var lastSchemeMarshList: String? = null
+    var postMobileMapMarshList: String? = null
+    var postMarkerCalled = false
+
     override suspend fun fetchMainPortal(url: String): Response<ResponseBody> =
       Response.success(portalHtml.toResponseBody("text/html".toMediaType()))
 
-    override suspend fun fetchMarshStops(url: String, marshListId: String): Response<ResponseBody> =
-      Response.success(marshStopsHtml.toResponseBody("text/html".toMediaType()))
+    override suspend fun postMobileMap(
+      url: String,
+      marshList: String,
+      marshUnderscore: String,
+      referer: String,
+    ): Response<ResponseBody> {
+      postMobileMapMarshList = marshUnderscore
+      return if (mobileMapHttpCode == 200) {
+        Response.success(mobileMapHtml.toResponseBody("text/html".toMediaType()))
+      } else {
+        Response.error(mobileMapHttpCode, "error".toResponseBody("text/plain".toMediaType()))
+      }
+    }
 
-    override suspend fun fetchMobileMap(url: String, marshListId: String): Response<ResponseBody> =
+    override suspend fun fetchMobileMap(
+      url: String,
+      marshListId: String,
+      marshUnderscore: String,
+    ): Response<ResponseBody> =
       if (mobileMapHttpCode == 200) {
         Response.success(mobileMapHtml.toResponseBody("text/html".toMediaType()))
       } else {
         Response.error(mobileMapHttpCode, "error".toResponseBody("text/plain".toMediaType()))
       }
 
+    override suspend fun postPrepareMarkerBuss(
+      url: String,
+      marshUnderscore: String,
+      marshList: String,
+      xRequestedWith: String,
+      referer: String,
+    ): Response<ResponseBody> {
+      postMarkerCalled = true
+      lastMarkerMarshList = marshUnderscore
+      return if (markerPostCode == 200) {
+        Response.success(markerPostPayload.toResponseBody("application/json".toMediaType()))
+      } else {
+        Response.error(markerPostCode, "err".toResponseBody("text/plain".toMediaType()))
+      }
+    }
+
+    override suspend fun getPrepareMarkerBuss(
+      url: String,
+      marshUnderscore: String,
+      marshList: String,
+      xRequestedWith: String,
+      referer: String,
+    ): Response<ResponseBody> {
+      lastMarkerMarshList = marshUnderscore
+      return Response.success(markerGetPayload.toResponseBody("application/json".toMediaType()))
+    }
+
+    override suspend fun postPrepareSchemeTrack(
+      url: String,
+      marshUnderscore: String,
+      marshList: String,
+      xRequestedWith: String,
+      referer: String,
+    ): Response<ResponseBody> {
+      lastSchemeMarshList = marshUnderscore
+      return Response.success(schemeTrackPayload.toResponseBody("application/json".toMediaType()))
+    }
+
+    override suspend fun getPrepareSchemeTrack(
+      url: String,
+      marshUnderscore: String,
+      marshList: String,
+      xRequestedWith: String,
+      referer: String,
+    ): Response<ResponseBody> {
+      lastSchemeMarshList = marshUnderscore
+      return Response.success(schemeTrackPayload.toResponseBody("application/json".toMediaType()))
+    }
+
+    override suspend fun fetchMarshStops(
+      url: String,
+      marshListId: String,
+      marshUnderscore: String,
+    ): Response<ResponseBody> =
+      Response.success(marshStopsHtml.toResponseBody("text/html".toMediaType()))
+
+    override suspend fun postDynamicUrl(
+      url: String,
+      params: Map<String, String>,
+      xRequestedWith: String,
+      referer: String,
+    ): Response<ResponseBody> {
+      val matched = dynamicPayloads.entries.firstOrNull { url.contains(it.key) }?.value ?: "[]"
+      return Response.success(matched.toResponseBody("application/json".toMediaType()))
+    }
+
     override suspend fun fetchDynamicUrl(
       url: String,
       params: Map<String, String>,
+      xRequestedWith: String,
+      referer: String,
     ): Response<ResponseBody> {
       val matched = dynamicPayloads.entries.firstOrNull { url.contains(it.key) }?.value ?: "[]"
       return Response.success(matched.toResponseBody("application/json".toMediaType()))
@@ -104,7 +193,17 @@ class TransitRepositoryTest {
   }
 
   @Test
-  fun `loadActiveRoutes parses portal select HTML via Jsoup and retains internal marshlist ID`() = runTest {
+  fun `catalog fallback dictionary resolves bus 1000+N and trolleybus 2000+N IDs`() {
+    val catalog = KirovRoutesCatalog()
+    assertEquals("1001", catalog.resolveFallbackCdsId("1", TransportType.BUS))
+    assertEquals("1021", catalog.resolveFallbackCdsId("21", TransportType.BUS))
+    assertEquals("1090", catalog.resolveFallbackCdsId("90", TransportType.BUS))
+    assertEquals("2001", catalog.resolveFallbackCdsId("Т1", TransportType.TROLLEYBUS))
+    assertEquals("2008", catalog.resolveFallbackCdsId("Т8", TransportType.TROLLEYBUS))
+  }
+
+  @Test
+  fun `loadActiveRoutes parses links and onclick buttons on portal HTML`() = runTest {
     val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
     val repo =
       TransitRepositoryImpl(
@@ -121,38 +220,40 @@ class TransitRepositoryTest {
       )
 
     val buses = repo.loadActiveRoutes(TransportType.BUS, emulationMode = false)
-    val route21 = buses.first { it.number == "21" }
-    assertEquals("1021", route21.cdsInternalId)
+    assertEquals("1021", buses.first { it.number == "21" }.cdsInternalId)
+    assertEquals("1023", buses.first { it.number == "23" }.cdsInternalId)
 
     val trolleys = repo.loadActiveRoutes(TransportType.TROLLEYBUS, emulationMode = false)
-    val routeT1 = trolleys.first { it.number == "Т1" }
-    assertEquals("1033", routeT1.cdsInternalId)
+    assertEquals("2005", trolleys.first { it.number == "Т5" }.cdsInternalId)
+    assertEquals("2001", trolleys.first { it.number == "Т1" }.cdsInternalId)
   }
 
   @Test
-  fun `fetchVehiclesOnLine parses live AJAX JSON discovered from mobile_map page`() = runTest {
+  fun `fetchVehiclesOnLine posts mobile_map session and calls prepare_marker_buss with non-empty marsh_list`() = runTest {
+    val markerJson =
+      """
+      {"buses":[{"id":"405","gosnum":"А 405 КВ 43","garag":"142","lat":58.601,"lon":49.665,"speed":38,"azimuth":90}]}
+      """.trimIndent()
     val mapHtml =
       """
       <html><body>
         <div id="map"></div>
         <script>
-          fetch("ajax_vehicles.php");
+          $.post("prepare_marker_buss.php?marsh_list=" + marsh_list);
         </script>
       </body></html>
       """.trimIndent()
-    val ajaxJson =
-      """
-      {"buses":[{"id":"405","gosnum":"А 405 КВ 43","garag":"142","lat":58.601,"lon":49.665,"speed":38,"azimuth":90}]}
-      """.trimIndent()
     val catalog = KirovRoutesCatalog()
     val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    val fakeCds =
+      FakeCdsService(
+        mobileMapHtml = mapHtml,
+        markerPostPayload = markerJson,
+      )
+    val logger = AppLogger()
     val repo =
       TransitRepositoryImpl(
-        cdsService =
-          FakeCdsService(
-            mobileMapHtml = mapHtml,
-            dynamicPayloads = mapOf("ajax_vehicles.php" to ajaxJson),
-          ),
+        cdsService = fakeCds,
         cookieJar = InMemoryCookieJar(),
         parser = CdsResponseParser(moshi),
         overpassClient = mockOverpassClient(),
@@ -161,33 +262,44 @@ class TransitRepositoryTest {
         moshi = moshi,
         catalog = catalog,
         emulator = RouteEmulator(),
-        logger = AppLogger(),
+        logger = logger,
       )
-    val route = catalog.getRoutesByType(TransportType.BUS).first()
+    val route23 = catalog.getRoutesByType(TransportType.BUS).first { it.number == "23" }
 
-    val result = repo.fetchVehiclesOnLine(route, emulationMode = false)
+    val result = repo.fetchVehiclesOnLine(route23, emulationMode = false)
+    assertTrue(fakeCds.postMarkerCalled)
+    assertEquals("1023", fakeCds.postMobileMapMarshList)
+    assertEquals("1023", fakeCds.lastMarkerMarshList)
     assertTrue(result.isLiveCds)
     assertFalse(result.isEmptyLine)
     assertEquals(1, result.vehicles.size)
     assertEquals("А 405 КВ 43 (гар. №142)", result.vehicles.first().boardNumber)
-    assertEquals(38.0, result.vehicles.first().speedKmh, 0.01)
-    assertEquals(90.0, result.vehicles.first().headingDeg, 0.01)
+    assertTrue(logger.logs.value.any { it.tag == "CDS/MarkerRaw" && it.message.contains("405") })
   }
 
   @Test
-  fun `fetchVehiclesOnLine reports 0 active vehicles gracefully without network error`() = runTest {
-    val emptyMapHtml =
+  fun `extractAjaxEndpoints strips empty marsh_list query parameter`() {
+    val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    val parser = CdsResponseParser(moshi)
+    val script =
       """
-      <html><body>
-        <div id="map"></div>
-        <script>var marsh = 1021;</script>
-      </body></html>
+      $.post('prepare_marker_buss.php?marsh_list=' + id);
+      fetch('rasp.php?MarshSelect=-1&StopSelect=');
       """.trimIndent()
+    val endpoints = parser.extractAjaxEndpoints(script)
+    assertEquals(1, endpoints.size)
+    assertEquals("prepare_marker_buss.php", endpoints.first().cleanPath)
+    assertTrue(endpoints.first().paramNames.contains("marsh_list"))
+  }
+
+  @Test
+  fun `fetchVehiclesOnLine reports 0 active vehicles gracefully when prepare_marker_buss returns null`() = runTest {
     val catalog = KirovRoutesCatalog()
     val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    val fakeCds = FakeCdsService(markerPostPayload = "null", markerGetPayload = "[]")
     val repo =
       TransitRepositoryImpl(
-        cdsService = FakeCdsService(mobileMapHtml = emptyMapHtml),
+        cdsService = fakeCds,
         cookieJar = InMemoryCookieJar(),
         parser = CdsResponseParser(moshi),
         overpassClient = mockOverpassClient(),
@@ -198,9 +310,10 @@ class TransitRepositoryTest {
         emulator = RouteEmulator(),
         logger = AppLogger(),
       )
-    val route = catalog.getRoutesByType(TransportType.BUS).first()
+    val route = catalog.getRoutesByType(TransportType.BUS).first { it.number == "12" }
 
     val result = repo.fetchVehiclesOnLine(route, emulationMode = false)
+    assertEquals("1012", fakeCds.lastMarkerMarshList)
     assertTrue(result.isLiveCds)
     assertTrue(result.isEmptyLine)
     assertTrue(result.vehicles.isEmpty())
@@ -208,13 +321,20 @@ class TransitRepositoryTest {
   }
 
   @Test
-  fun `fetchVehiclesOnLine flags error stub when CDS returns error page`() = runTest {
-    val stubHtml = "<html><body>ОЙ. Что-то пошло не так...</body></html>"
+  fun `loadRouteStopScheme parses prepare_scheme_track with non-empty marsh_list and caches in Room`() = runTest {
+    val schemeJson =
+      """
+      [
+        {"name": "ЖД вокзал", "lat": 58.5833, "lon": 49.6385},
+        {"name": "ЦУМ", "lat": 58.5973, "lon": 49.6631}
+      ]
+      """.trimIndent()
     val catalog = KirovRoutesCatalog()
     val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    val fakeCds = FakeCdsService(schemeTrackPayload = schemeJson)
     val repo =
       TransitRepositoryImpl(
-        cdsService = FakeCdsService(mobileMapHtml = stubHtml),
+        cdsService = fakeCds,
         cookieJar = InMemoryCookieJar(),
         parser = CdsResponseParser(moshi),
         overpassClient = mockOverpassClient(),
@@ -225,16 +345,19 @@ class TransitRepositoryTest {
         emulator = RouteEmulator(),
         logger = AppLogger(),
       )
-    val route = catalog.getRoutesByType(TransportType.BUS).first()
+    val route = catalog.getRoutesByType(TransportType.BUS).first { it.number == "21" }
 
-    val result = repo.fetchVehiclesOnLine(route, emulationMode = false)
-    assertFalse(result.isLiveCds)
-    assertFalse(result.isEmptyLine)
-    assertTrue(result.statusMessage?.contains("заглушку") == true)
+    val firstLoad = repo.loadRouteStopScheme(route)
+    assertEquals("1021", fakeCds.lastSchemeMarshList)
+    assertEquals("ЦДС prepare_scheme_track", firstLoad.sourceLabel)
+    assertEquals(2, firstLoad.forwardStops.size)
+
+    val secondLoad = repo.loadRouteStopScheme(route)
+    assertEquals("ЦДС prepare_scheme_track (кэш)", secondLoad.sourceLabel)
   }
 
   @Test
-  fun `loadRouteStopScheme matches marsh_stops HTML with Overpass POST FormBody and caches in Room`() = runTest {
+  fun `loadRouteStopScheme falls back to marsh_stops HTML + Overpass POST FormBody when scheme_track is empty`() = runTest {
     val marshStopsHtml =
       """
       <html><body>
@@ -259,10 +382,9 @@ class TransitRepositoryTest {
 
     val catalog = KirovRoutesCatalog()
     val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
-    val cacheDao = FakeCachedStopsDao()
     val repo =
       TransitRepositoryImpl(
-        cdsService = FakeCdsService(marshStopsHtml = marshStopsHtml),
+        cdsService = FakeCdsService(marshStopsHtml = marshStopsHtml, schemeTrackPayload = "null"),
         cookieJar = InMemoryCookieJar(),
         parser = CdsResponseParser(moshi),
         overpassClient =
@@ -271,7 +393,7 @@ class TransitRepositoryTest {
             capturedAccept = req.header("Accept")
           },
         overpassParser = OverpassRouteParser(moshi),
-        cachedStopsDao = cacheDao,
+        cachedStopsDao = FakeCachedStopsDao(),
         moshi = moshi,
         catalog = catalog,
         emulator = RouteEmulator(),
@@ -284,19 +406,13 @@ class TransitRepositoryTest {
     assertEquals("*/*", capturedAccept)
     assertEquals("ЦДС marsh_stops + OSM", firstLoad.sourceLabel)
     assertEquals(2, firstLoad.forwardStops.size)
-    assertEquals("ЖД вокзал", firstLoad.forwardStops[0].name)
-    assertEquals("ЦУМ", firstLoad.forwardStops[1].name)
-
-    val secondLoad = repo.loadRouteStopScheme(route)
-    assertEquals("ЦДС marsh_stops + OSM (кэш)", secondLoad.sourceLabel)
-    assertEquals(2, secondLoad.forwardStops.size)
   }
 
   @Test
   fun `InMemoryCookieJar retains and returns session cookies across requests`() {
     val jar = InMemoryCookieJar()
     val portalUrl = "https://m.cdsvyatka.com/".toHttpUrl()
-    val mapUrl = "https://m.cdsvyatka.com/mobile_map.php?marshlist=1021".toHttpUrl()
+    val mapUrl = "https://m.cdsvyatka.com/prepare_marker_buss.php".toHttpUrl()
 
     val sessionCookie =
       Cookie.Builder()

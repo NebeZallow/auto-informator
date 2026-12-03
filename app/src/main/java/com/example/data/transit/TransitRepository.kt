@@ -61,11 +61,17 @@ class TransitRepositoryImpl @Inject constructor(
 
   private val portalCachedRoutes = mutableListOf<TransitRoute>()
 
+  @Volatile
+  private var loggedFirstMarkerRaw200: Boolean = false
+
+  @Volatile
+  private var loggedNonEmptyMarkerRaw200: Boolean = false
+
   override fun getRoutes(type: TransportType): List<TransitRoute> =
     catalog.getRoutesByType(type)
 
   private suspend fun ensurePortalSessionAndRoutes(): List<TransitRoute> {
-    if (portalCachedRoutes.isNotEmpty() && cookieJar.hasSessionCookies()) {
+    if (cookieJar.hasSessionCookies() && portalCachedRoutes.isNotEmpty()) {
       return portalCachedRoutes
     }
     val url = CdsApiConfig.URL_MAIN_PORTAL
@@ -75,7 +81,23 @@ class TransitRepositoryImpl @Inject constructor(
       val dt = System.currentTimeMillis() - t0
       val body = resp.body()?.string().orEmpty()
       if (resp.isSuccessful) {
-        val parsed = parser.parseRoutesFromPortalHtml(body)
+        val parsed = parser.parseRoutesFromPortalHtml(body).toMutableList()
+        if (parsed.isEmpty()) {
+          val subpages = parser.extractPortalRouteSubpages(body)
+          for (sub in subpages) {
+            val subUrl = resolveRelativeUrl(sub)
+            val subResp = runCatching { cdsService.fetchDynamicUrl(url = subUrl) }.getOrNull() ?: continue
+            if (subResp.isSuccessful) {
+              val subBody = subResp.body()?.string().orEmpty()
+              val subRoutes = parser.parseRoutesFromPortalHtml(subBody)
+              if (subRoutes.isNotEmpty()) {
+                parsed.addAll(subRoutes)
+                logger.net("CDS/Portal", "$subUrl HTTP ${subResp.code()} -> найдено ${subRoutes.size} марш.")
+                break
+              }
+            }
+          }
+        }
         if (parsed.isNotEmpty()) {
           portalCachedRoutes.clear()
           portalCachedRoutes.addAll(parsed)
@@ -84,15 +106,15 @@ class TransitRepositoryImpl @Inject constructor(
             "$url HTTP ${resp.code()} (${dt}мс) -> ${parsed.size} марш., cookies=${cookieJar.hasSessionCookies()}",
           )
         } else {
-          logger.warn(
+          logger.info(
             "CDS/Portal",
-            "$url HTTP ${resp.code()} -> 0 марш. Ответ[0..150]: ${body.preview150()}",
+            "$url HTTP ${resp.code()} (${dt}мс), cookies=${cookieJar.hasSessionCookies()} -> используется встроенный справочник ID ЦДС",
           )
         }
         parsed
       } else {
         val errText = resp.errorBody()?.string().orEmpty().ifBlank { body }
-        logger.warn("CDS/Portal", "$url HTTP ${resp.code()} Ответ[0..150]: ${errText.preview150()}")
+        logger.warn("CDS/Portal", "$url HTTP ${resp.code()} Ответ[0..150]: ${errText.preview(150)}")
         emptyList()
       }
     } catch (e: Exception) {
@@ -151,15 +173,31 @@ class TransitRepositoryImpl @Inject constructor(
       }
     }
 
-    // 2. Список остановок маршрута с m.cdsvyatka.com/marsh_stops.php?marshlist=<ID>
     ensurePortalSessionAndRoutes()
     val marshId = resolveMarshListId(route)
-    val cdsStops = fetchMarshStopsFromCds(marshId, route)
+    require(marshId.isNotBlank()) {
+      "Пустой marsh_list ID для загрузки схемы остановок маршрута №${route.number}"
+    }
 
-    // 3. Координаты остановок г. Кирова из исправленного Overpass API (POST FormBody + Accept: */*)
+    // Шаг 1: Активируем маршрут в сессии PHP (POST mobile_map.php)
+    runCatching {
+      cdsService.postMobileMap(marshList = marshId, marshUnderscore = marshId)
+    }
+
+    // Шаг 3: Запрос схемы остановок из prepare_scheme_track.php с непустым marsh_list=<ID>
+    val trackStops = fetchSchemeTrackFromCds(marshId, route)
+    if (trackStops.size >= 2) {
+      val rev = trackStops.reversed().mapIndexed { idx, s -> s.copy(orderIndex = idx) }
+      val src = "ЦДС prepare_scheme_track"
+      saveStopsToCache(route, trackStops, rev, src)
+      logger.geo("Stops", "№${route.number}: загружено ${trackStops.size} ост. из prepare_scheme_track.php")
+      return RouteStopsSchemeResult(trackStops, rev, src)
+    }
+
+    // Список имен остановок с marsh_stops.php + координаты Overpass API (POST FormBody + Accept: */*)
+    val cdsStops = fetchMarshStopsFromCds(marshId)
     val overpassScheme = fetchStopsFromOverpass(route)
 
-    // Если есть остановки из marsh_stops.php и карта координат из Overpass — связываем их по имени
     if (cdsStops.isNotEmpty() && overpassScheme != null) {
       val matchedStops =
         cdsStops.mapNotNull { stopRef ->
@@ -199,11 +237,49 @@ class TransitRepositoryImpl @Inject constructor(
     return RouteStopsSchemeResult(fallbackFwd, fallbackRev, "Локальный справочник")
   }
 
-  private suspend fun fetchMarshStopsFromCds(marshId: String, route: TransitRoute): List<CdsStopRef> {
+  private suspend fun fetchSchemeTrackFromCds(marshId: String, route: TransitRoute): List<BusStop> {
+    require(marshId.isNotBlank()) {
+      "Пустой marsh_list ID при вызове prepare_scheme_track.php"
+    }
+    val urlPost = CdsApiConfig.URL_PREPARE_SCHEME_TRACK
+    val attempts: List<Pair<String, suspend () -> retrofit2.Response<okhttp3.ResponseBody>>> =
+      listOf(
+        "POST $urlPost (marsh_list=$marshId)" to {
+          cdsService.postPrepareSchemeTrack(marshUnderscore = marshId, marshList = marshId)
+        },
+        "GET $urlPost?marsh_list=$marshId" to {
+          cdsService.getPrepareSchemeTrack(marshUnderscore = marshId, marshList = marshId)
+        },
+      )
+
+    for ((label, call) in attempts) {
+      try {
+        val resp = call()
+        val body = resp.body()?.string().orEmpty()
+        if (resp.isSuccessful) {
+          val stops = parser.parseSchemeTrackStops(body)
+          logger.net(
+            "CDS/Scheme",
+            "$label HTTP ${resp.code()} -> ${stops.size} ост. Ответ[0..150]: ${body.preview(150)}",
+          )
+          if (stops.size >= 2) return stops
+        } else {
+          val err = resp.errorBody()?.string().orEmpty().ifBlank { body }
+          logger.warn("CDS/Scheme", "$label HTTP ${resp.code()} Ответ[0..150]: ${err.preview(150)}")
+        }
+      } catch (e: Exception) {
+        logger.warn("CDS/Scheme", "$label сбой для №${route.number}: ${e.message}")
+      }
+    }
+    return emptyList()
+  }
+
+  private suspend fun fetchMarshStopsFromCds(marshId: String): List<CdsStopRef> {
+    require(marshId.isNotBlank()) { "Пустой marsh_list ID при вызове marsh_stops.php" }
     val fullUrl = "${CdsApiConfig.URL_MARSH_STOPS}?marshlist=$marshId"
     return try {
       val t0 = System.currentTimeMillis()
-      val resp = cdsService.fetchMarshStops(marshListId = marshId)
+      val resp = cdsService.fetchMarshStops(marshListId = marshId, marshUnderscore = marshId)
       val dt = System.currentTimeMillis() - t0
       val body = resp.body()?.string().orEmpty()
       if (resp.isSuccessful) {
@@ -213,13 +289,13 @@ class TransitRepositoryImpl @Inject constructor(
         } else {
           logger.warn(
             "CDS/Stops",
-            "$fullUrl HTTP ${resp.code()} -> 0 ост. Ответ[0..150]: ${body.preview150()}",
+            "$fullUrl HTTP ${resp.code()} -> 0 ост. Ответ[0..150]: ${body.preview(150)}",
           )
         }
         stops
       } else {
         val err = resp.errorBody()?.string().orEmpty().ifBlank { body }
-        logger.warn("CDS/Stops", "$fullUrl HTTP ${resp.code()} Ответ[0..150]: ${err.preview150()}")
+        logger.warn("CDS/Stops", "$fullUrl HTTP ${resp.code()} Ответ[0..150]: ${err.preview(150)}")
         emptyList()
       }
     } catch (e: Exception) {
@@ -241,14 +317,14 @@ class TransitRepositoryImpl @Inject constructor(
       } else {
         logger.warn(
           "Overpass",
-          "${res.url} HTTP ${res.httpCode} -> пустая схема для №${route.number}. Ответ[0..150]: ${res.body.preview150()}",
+          "${res.url} HTTP ${res.httpCode} -> пустая схема для №${route.number}. Ответ[0..150]: ${res.body.preview(150)}",
         )
       }
       return parsed
     } else {
       logger.warn(
         "Overpass",
-        "${res.url} HTTP ${res.httpCode} (${res.latencyMs}мс) ${res.errorMessage ?: ""} Ответ[0..150]: ${res.body.preview150()}",
+        "${res.url} HTTP ${res.httpCode} (${res.latencyMs}мс) ${res.errorMessage ?: ""} Ответ[0..150]: ${res.body.preview(150)}",
       )
       return null
     }
@@ -288,74 +364,99 @@ class TransitRepositoryImpl @Inject constructor(
 
     ensurePortalSessionAndRoutes()
     val marshId = resolveMarshListId(route)
-    val mapUrl = "${CdsApiConfig.URL_MOBILE_MAP}?marshlist=$marshId"
+    require(marshId.isNotBlank()) {
+      "Параметр marsh_list не может быть пустым (маршрут №${route.number})"
+    }
 
+    val mapPostUrl = "${CdsApiConfig.URL_MOBILE_MAP} [marsh_list=$marshId]"
     return try {
+      // Шаг 1: POST mobile_map.php с FormBody (marshlist=<ID>, marsh_list=<ID>) для установки маршрута в сессию PHP
       val t0 = System.currentTimeMillis()
-      val resp = cdsService.fetchMobileMap(marshListId = marshId)
+      var mapResp = cdsService.postMobileMap(marshList = marshId, marshUnderscore = marshId)
+      if (!mapResp.isSuccessful) {
+        mapResp = cdsService.fetchMobileMap(marshListId = marshId, marshUnderscore = marshId)
+      }
       val latency = System.currentTimeMillis() - t0
-      val body = resp.body()?.string().orEmpty()
+      val mapBody = mapResp.body()?.string().orEmpty()
 
-      if (!resp.isSuccessful) {
-        val errBody = resp.errorBody()?.string().orEmpty().ifBlank { body }
-        val msg = "$mapUrl HTTP ${resp.code()} Ответ[0..150]: ${errBody.preview150()}"
+      if (!mapResp.isSuccessful) {
+        val errBody = mapResp.errorBody()?.string().orEmpty().ifBlank { mapBody }
+        val msg = "$mapPostUrl HTTP ${mapResp.code()} Ответ[0..150]: ${errBody.preview(150)}"
         logger.warn("CDS/Map", msg)
         return VehicleFetchResult(vehicles = emptyList(), isLiveCds = false, statusMessage = msg)
       }
 
       val parsedMap =
         parser.parseMobileMapResponse(
-          rawPayload = body,
+          rawPayload = mapBody,
           routeId = route.id,
           routeNumber = route.number,
           transportType = route.transportType,
         )
 
       if (parsedMap.isErrorStub) {
-        val msg = "$mapUrl вернул заглушку (HTTP ${resp.code()}). Ответ[0..150]: ${body.preview150()}"
+        val msg = "$mapPostUrl вернул заглушку (HTTP ${mapResp.code()}). Ответ[0..150]: ${mapBody.preview(150)}"
         logger.warn("CDS/Map", msg)
         return VehicleFetchResult(vehicles = emptyList(), isLiveCds = false, statusMessage = msg)
       }
 
       if (parsedMap.vehicles.isNotEmpty()) {
-        logger.net(
-          "CDS/Live",
-          "$mapUrl HTTP ${resp.code()} (${latency}мс) -> ${parsedMap.vehicles.size} борт(ов)",
-        )
+        logger.net("CDS/Live", "$mapPostUrl HTTP ${mapResp.code()} (${latency}мс) -> ${parsedMap.vehicles.size} борт(ов)")
         return VehicleFetchResult(vehicles = parsedMap.vehicles, isLiveCds = true)
       }
 
-      // Если на странице mobile_map.php обнаружены внутренние PHP-обработчики, опрашиваем их с cookies
-      for (ajaxPath in parsedMap.discoveredAjaxPaths) {
-        val resolvedUrl = resolveRelativeUrl(ajaxPath)
+      // Шаг 2: Запрос координат машин через prepare_marker_buss.php (POST FormBody + GET с непустым marsh_list=<ID>)
+      val markerAttempt = queryPrepareMarkerBuss(marshId, route)
+      if (markerAttempt.vehicles.isNotEmpty()) {
+        return VehicleFetchResult(vehicles = markerAttempt.vehicles, isLiveCds = true)
+      }
+
+      // Дополнительно опрашиваем другие обнаруженные AJAX-обработчики из JS кода mobile_map.php (без пустых query)
+      var anyAjaxConfirmedEmpty = markerAttempt.confirmedEmpty200
+      for (endpoint in parsedMap.discoveredAjaxEndpoints) {
+        if (endpoint.cleanPath.equals("prepare_marker_buss.php", ignoreCase = true) ||
+          endpoint.cleanPath.equals("prepare_scheme_track.php", ignoreCase = true)
+        ) {
+          continue
+        }
+        val resolvedUrl = resolveRelativeUrl(endpoint.cleanPath)
+        val params =
+          endpoint.paramNames
+            .filter { it.isNotBlank() }
+            .associateWith { marshId }
+            .ifEmpty { mapOf("marsh_list" to marshId, "marshlist" to marshId) }
+
         val ajaxResp =
-          cdsService.fetchDynamicUrl(
-            url = resolvedUrl,
-            params = mapOf("marshlist" to marshId),
-          )
+          if (endpoint.method.equals("GET", ignoreCase = true)) {
+            cdsService.fetchDynamicUrl(url = resolvedUrl, params = params)
+          } else {
+            cdsService.postDynamicUrl(url = resolvedUrl, params = params)
+          }
         val ajaxBody = ajaxResp.body()?.string().orEmpty()
         if (ajaxResp.isSuccessful) {
           val ajaxVehicles =
-            parser.parseMobileMapResponse(
+            parser.parseVehiclesPayload(
               rawPayload = ajaxBody,
               routeId = route.id,
               routeNumber = route.number,
               transportType = route.transportType,
-            ).vehicles
+            )
           if (ajaxVehicles.isNotEmpty()) {
-            logger.net("CDS/AJAX", "$resolvedUrl HTTP ${ajaxResp.code()} -> ${ajaxVehicles.size} борт(ов)")
+            logger.net("CDS/AJAX", "${endpoint.method} $resolvedUrl HTTP ${ajaxResp.code()} -> ${ajaxVehicles.size} борт(ов)")
             return VehicleFetchResult(vehicles = ajaxVehicles, isLiveCds = true)
-          } else {
-            logger.info("CDS/AJAX", "$resolvedUrl HTTP ${ajaxResp.code()} -> 0 бортов. Ответ[0..150]: ${ajaxBody.preview150()}")
+          } else if (!parser.isErrorStub(ajaxBody)) {
+            anyAjaxConfirmedEmpty = true
+            logger.info("CDS/AJAX", "${endpoint.method} $resolvedUrl HTTP ${ajaxResp.code()} -> 0 бортов. Ответ[0..150]: ${ajaxBody.preview(150)}")
           }
         } else {
-          logger.warn("CDS/AJAX", "$resolvedUrl HTTP ${ajaxResp.code()} Ответ[0..150]: ${ajaxBody.preview150()}")
+          val err = ajaxResp.errorBody()?.string().orEmpty().ifBlank { ajaxBody }
+          logger.warn("CDS/AJAX", "${endpoint.method} $resolvedUrl HTTP ${ajaxResp.code()} Ответ[0..150]: ${err.preview(150)}")
         }
       }
 
-      if (parsedMap.isEmptyLineConfirmed || parsedMap.discoveredAjaxPaths.isNotEmpty()) {
+      if (anyAjaxConfirmedEmpty || parsedMap.isEmptyLineConfirmed) {
         val emptyMsg = "На маршруте №${route.number} сейчас 0 активных бортов (рейсы завершены)"
-        logger.info("CDS/Live", "$mapUrl HTTP ${resp.code()} (${latency}мс) -> $emptyMsg")
+        logger.info("CDS/Live", "$mapPostUrl (${latency}мс) -> $emptyMsg")
         return VehicleFetchResult(
           vehicles = emptyList(),
           isLiveCds = true,
@@ -364,30 +465,108 @@ class TransitRepositoryImpl @Inject constructor(
         )
       }
 
-      val parseWarn = "$mapUrl HTTP ${resp.code()} -> не найдены координаты. Ответ[0..150]: ${body.preview150()}"
-      logger.warn("CDS/Parse", parseWarn)
-      VehicleFetchResult(vehicles = emptyList(), isLiveCds = false, statusMessage = parseWarn)
+      val lastMsg =
+        markerAttempt.lastErrorMessage
+          ?: "$mapPostUrl HTTP ${mapResp.code()} -> не удалось получить координаты. Ответ[0..150]: ${mapBody.preview(150)}"
+      VehicleFetchResult(vehicles = emptyList(), isLiveCds = false, statusMessage = lastMsg)
     } catch (e: Exception) {
-      val msg = "$mapUrl ошибка: ${e.message ?: e.javaClass.simpleName}"
+      val msg = "$mapPostUrl ошибка: ${e.message ?: e.javaClass.simpleName}"
       logger.error("CDS/Map", msg, e)
       VehicleFetchResult(vehicles = emptyList(), isLiveCds = false, statusMessage = msg)
     }
   }
 
+  private data class MarkerAttemptResult(
+    val vehicles: List<VehicleUnit> = emptyList(),
+    val confirmedEmpty200: Boolean = false,
+    val lastErrorMessage: String? = null,
+  )
+
+  private suspend fun queryPrepareMarkerBuss(
+    marshId: String,
+    route: TransitRoute,
+  ): MarkerAttemptResult {
+    require(marshId.isNotBlank()) {
+      "Запрещён вызов prepare_marker_buss.php с пустым marsh_list!"
+    }
+    val baseUrl = CdsApiConfig.URL_PREPARE_MARKER_BUSS
+    val attempts: List<Pair<String, suspend () -> retrofit2.Response<okhttp3.ResponseBody>>> =
+      listOf(
+        "POST $baseUrl (marsh_list=$marshId)" to {
+          cdsService.postPrepareMarkerBuss(marshUnderscore = marshId, marshList = marshId)
+        },
+        "GET $baseUrl?marsh_list=$marshId" to {
+          cdsService.getPrepareMarkerBuss(marshUnderscore = marshId, marshList = marshId)
+        },
+      )
+
+    var confirmedEmpty = false
+    var lastErr: String? = null
+
+    for ((label, call) in attempts) {
+      try {
+        val t0 = System.currentTimeMillis()
+        val resp = call()
+        val dt = System.currentTimeMillis() - t0
+        val body = resp.body()?.string().orEmpty()
+        if (resp.isSuccessful) {
+          val trimmed = body.trim()
+          val isNonEmptyData =
+            trimmed.isNotEmpty() && !trimmed.equals("null", ignoreCase = true) && trimmed != "[]" && trimmed != "{}"
+          if (!loggedFirstMarkerRaw200 || (isNonEmptyData && !loggedNonEmptyMarkerRaw200)) {
+            loggedFirstMarkerRaw200 = true
+            if (isNonEmptyData) loggedNonEmptyMarkerRaw200 = true
+            logger.net(
+              "CDS/MarkerRaw",
+              "$label HTTP ${resp.code()} (${dt}мс) Сырой ответ[0..300]: ${body.preview(300)}",
+            )
+          }
+
+          if (parser.isErrorStub(body)) {
+            lastErr = "$label вернул заглушку. Ответ[0..150]: ${body.preview(150)}"
+            logger.warn("CDS/Marker", lastErr)
+            continue
+          }
+
+          val parsed =
+            parser.parseVehiclesPayload(
+              rawPayload = body,
+              routeId = route.id,
+              routeNumber = route.number,
+              transportType = route.transportType,
+            )
+          if (parsed.isNotEmpty()) {
+            logger.net("CDS/Live", "$label HTTP ${resp.code()} (${dt}мс) -> ${parsed.size} борт(ов)")
+            return MarkerAttemptResult(vehicles = parsed, confirmedEmpty200 = false)
+          }
+          confirmedEmpty = true
+          logger.info("CDS/Marker", "$label HTTP ${resp.code()} (${dt}мс) -> 0 бортов. Ответ[0..150]: ${body.preview(150)}")
+        } else {
+          val err = resp.errorBody()?.string().orEmpty().ifBlank { body }
+          lastErr = "$label HTTP ${resp.code()} Ответ[0..150]: ${err.preview(150)}"
+          logger.warn("CDS/Marker", lastErr)
+        }
+      } catch (e: Exception) {
+        lastErr = "$label сбой: ${e.message ?: e.javaClass.simpleName}"
+        logger.warn("CDS/Marker", lastErr)
+      }
+    }
+
+    return MarkerAttemptResult(
+      vehicles = emptyList(),
+      confirmedEmpty200 = confirmedEmpty,
+      lastErrorMessage = lastErr,
+    )
+  }
+
   private fun resolveMarshListId(route: TransitRoute): String {
-    if (!route.cdsInternalId.isNullOrBlank()) return route.cdsInternalId
     val fromPortal =
       portalCachedRoutes.firstOrNull {
         it.transportType == route.transportType && it.number.equals(route.number, ignoreCase = true)
       }?.cdsInternalId
-    if (!fromPortal.isNullOrBlank()) return fromPortal
-    // Типовой внутренний формат ID в m.cdsvyatka.com (например, Авт 21 -> 1021)
-    val digits = route.number.filter { it.isDigit() }.toIntOrNull()
-    return if (route.transportType == TransportType.BUS && digits != null && digits < 1000) {
-      (1000 + digits).toString()
-    } else {
-      route.number
-    }
+    if (!fromPortal.isNullOrBlank()) return fromPortal.trim()
+    if (!route.cdsInternalId.isNullOrBlank()) return route.cdsInternalId.trim()
+    return catalog.resolveFallbackCdsId(route.number, route.transportType)
   }
 
   private fun resolveRelativeUrl(path: String): String {
@@ -396,8 +575,8 @@ class TransitRepositoryImpl @Inject constructor(
     return "${CdsApiConfig.BASE_URL}$clean"
   }
 
-  private fun String.preview150(): String =
-    replace(Regex("\\s+"), " ").trim().take(150).ifEmpty { "<пустой ответ>" }
+  private fun String.preview(limit: Int): String =
+    replace(Regex("\\s+"), " ").trim().take(limit).ifEmpty { "<пустой ответ>" }
 
   override fun resetEmulation(route: TransitRoute) {
     emulator.reset(route)

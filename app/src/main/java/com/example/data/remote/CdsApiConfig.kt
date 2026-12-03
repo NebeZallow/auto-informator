@@ -14,8 +14,14 @@ object CdsApiConfig {
   /** Страница остановок выбранного маршрута (`?marshlist=<ID>`). */
   const val URL_MARSH_STOPS: String = "https://m.cdsvyatka.com/marsh_stops.php"
 
-  /** Страница мобильной карты с живыми бортами (`?marshlist=<ID>`). */
+  /** Страница мобильной карты с живыми бортами (`mobile_map.php`). */
   const val URL_MOBILE_MAP: String = "https://m.cdsvyatka.com/mobile_map.php"
+
+  /** Скрипт получения текущих координат маркеров машин (`prepare_marker_buss.php`). */
+  const val URL_PREPARE_MARKER_BUSS: String = "https://m.cdsvyatka.com/prepare_marker_buss.php"
+
+  /** Скрипт получения схемы остановок и трека маршрута (`prepare_scheme_track.php`). */
+  const val URL_PREPARE_SCHEME_TRACK: String = "https://m.cdsvyatka.com/prepare_scheme_track.php"
 
   /** Бесплатный Overpass API (OpenStreetMap) для получения координат остановок г. Кирова. */
   const val OVERPASS_INTERPRETER_URL: String = "https://overpass-api.de/api/interpreter"
@@ -31,7 +37,7 @@ object CdsApiConfig {
   const val READ_TIMEOUT_SEC: Long = 18L
 
   const val USER_AGENT_BROWSER: String =
-    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+    "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36"
 
   const val USER_AGENT_OVERPASS: String =
     "KirovAutoinformator/1.0 (Android; OSM Transit Route Lookup)"
