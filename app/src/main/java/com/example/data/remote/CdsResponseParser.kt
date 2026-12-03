@@ -38,11 +38,28 @@ class CdsResponseParser @Inject constructor(
 
   fun isErrorStub(body: String): Boolean {
     val lower = body.lowercase()
-    return lower.contains("что-то пошло не так") ||
+    if (lower.contains("что-то пошло не так") ||
       lower.contains("ой.") ||
       lower.contains("access denied") ||
       lower.contains("forbidden")
+    ) {
+      return true
+    }
+    // Точное совпадение тела ответа: сервер отклоняет запрос (нет PHP-сессии / сбой обработчика)
+    val trimmed = body.trim()
+    return trimmed.equals("fail", ignoreCase = true) ||
+      trimmed.equals("false", ignoreCase = true) ||
+      trimmed.equals("error", ignoreCase = true)
   }
+
+  /** Ищет скорость вида «38 км/ч», «38km/h», «spd:38» среди текстовых токенов. */
+  private fun extractSpeedFromTokens(tokens: Iterable<String>): Double? =
+    tokens.firstNotNullOfOrNull { token ->
+      Regex(
+        """(\d+(?:[.,]\d+)?)\s*(?:км/ч|км\.?\s*/\s*ч|km\s*/\s*h|kmh)""",
+        RegexOption.IGNORE_CASE,
+      ).find(token)?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull()
+    }
 
   /**
    * Парсит главную страницу (и дополнительные разделы `m.cdsvyatka.com`):
@@ -393,9 +410,13 @@ class CdsResponseParser @Inject constructor(
         else -> "Борт №${index + 1}"
       }
 
-    val speed = properties.optDoubleAny("speed", "Speed", "spd") ?: 0.0
+    val speed =
+      properties.optDoubleAny("speed", "Speed", "spd")
+        ?: item.optDoubleAny("speed", "Speed", "spd")
+        ?: 0.0
     val heading =
       properties.optDoubleAny("azimuth", "azimut", "course", "dir", "direction", "heading", "angle")
+        ?: item.optDoubleAny("azimuth", "azimut", "course", "dir", "direction", "heading", "angle")
         ?: 0.0
     val id = properties.optStringAny("id", "uid", "ts_id", "garag") ?: "$routeId-$displayBoard"
 
@@ -411,7 +432,6 @@ class CdsResponseParser @Inject constructor(
       speedKmh = speed,
       headingDeg = heading,
       updatedAtMillis = System.currentTimeMillis(),
-      isSimulated = false,
     )
   }
 
@@ -444,6 +464,7 @@ class CdsResponseParser @Inject constructor(
       nums.firstOrNull {
         it.first != latPair.first && it.first != lonPair.first && it.second in 0.0..360.0
       }?.second ?: 0.0
+    val speed = extractSpeedFromTokens(textTokens) ?: 0.0
 
     return VehicleUnit(
       id = "${routeId}_arr_$index",
@@ -453,10 +474,9 @@ class CdsResponseParser @Inject constructor(
       transportType = transportType,
       latitude = latPair.second,
       longitude = lonPair.second,
-      speedKmh = 0.0,
+      speedKmh = speed,
       headingDeg = heading,
       updatedAtMillis = System.currentTimeMillis(),
-      isSimulated = false,
     )
   }
 
@@ -485,6 +505,8 @@ class CdsResponseParser @Inject constructor(
           ?: "Борт №${idx + 1}"
       val azimuth =
         coords.firstOrNull { it != lat && it != lon && it in 0.0..360.0 } ?: 0.0
+      val speed =
+        extractSpeedFromTokens(parts) ?: 0.0
       result +=
         VehicleUnit(
           id = "${routeId}_txt_$idx",
@@ -494,10 +516,9 @@ class CdsResponseParser @Inject constructor(
           transportType = transportType,
           latitude = lat,
           longitude = lon,
-          speedKmh = 0.0,
+          speedKmh = speed,
           headingDeg = azimuth,
           updatedAtMillis = System.currentTimeMillis(),
-          isSimulated = false,
         )
     }
     return result
@@ -687,6 +708,9 @@ class CdsResponseParser @Inject constructor(
       val azimuth =
         Regex("""(?:azimuth|course|dir|angle)\s*[:=]\s*(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
           .find(snippet)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
+      val speed =
+        Regex("""(?:speed|spd)\s*[:=]\s*(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
+          .find(snippet)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
 
       result +=
         VehicleUnit(
@@ -697,10 +721,9 @@ class CdsResponseParser @Inject constructor(
           transportType = transportType,
           latitude = lat,
           longitude = lon,
-          speedKmh = 0.0,
+          speedKmh = speed,
           headingDeg = azimuth,
           updatedAtMillis = System.currentTimeMillis(),
-          isSimulated = false,
         )
     }
     return result

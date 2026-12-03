@@ -3,14 +3,13 @@ package com.example.data.transit
 import com.example.domain.model.BusStop
 import com.example.domain.model.TransitRoute
 import com.example.domain.model.TransportType
-import com.example.domain.model.VehicleUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * Полный справочник действующих маршрутов общественного транспорта г. Кирова
  * (автобусы 1–702, ночные/спецрейсы К46, К53 и троллейбусы Т1–Т8),
- * а также базовые координаты остановок для офлайн-резерва и режима эмуляции.
+ * а также базовые координаты остановок для офлайн-резерва.
  */
 @Singleton
 class KirovRoutesCatalog @Inject constructor() {
@@ -176,71 +175,4 @@ class KirovRoutesCatalog @Inject constructor() {
 
   fun getRoutesByType(type: TransportType): List<TransitRoute> =
     routes.filter { it.transportType == type }
-
-  fun getDefaultSimulatedVehicles(route: TransitRoute): List<VehicleUnit> {
-    val firstStop = route.stops.firstOrNull() ?: return emptyList()
-    return when (route.transportType) {
-      TransportType.BUS -> listOf(
-        VehicleUnit(
-          id = "${route.id}_sim_1",
-          boardNumber = "А 405 КВ 43 (Эмулятор)",
-          garageNumber = "142",
-          routeId = route.id,
-          routeNumber = route.number,
-          transportType = TransportType.BUS,
-          latitude = firstStop.latitude - 0.0011,
-          longitude = firstStop.longitude - 0.0008,
-          speedKmh = 34.0,
-          headingDeg = 42.0,
-          updatedAtMillis = System.currentTimeMillis(),
-          isSimulated = true,
-        ),
-        VehicleUnit(
-          id = "${route.id}_sim_2",
-          boardNumber = "В 712 МН 43 (Эмулятор)",
-          garageNumber = "208",
-          routeId = route.id,
-          routeNumber = route.number,
-          transportType = TransportType.BUS,
-          latitude = firstStop.latitude,
-          longitude = firstStop.longitude,
-          speedKmh = 0.0,
-          headingDeg = 35.0,
-          updatedAtMillis = System.currentTimeMillis(),
-          isSimulated = true,
-        ),
-      )
-
-      TransportType.TROLLEYBUS -> listOf(
-        VehicleUnit(
-          id = "${route.id}_sim_1",
-          boardNumber = "Троллейбус №318 (Эмулятор)",
-          garageNumber = "318",
-          routeId = route.id,
-          routeNumber = route.number,
-          transportType = TransportType.TROLLEYBUS,
-          latitude = firstStop.latitude - 0.0009,
-          longitude = firstStop.longitude - 0.0006,
-          speedKmh = 29.0,
-          headingDeg = 48.0,
-          updatedAtMillis = System.currentTimeMillis(),
-          isSimulated = true,
-        ),
-        VehicleUnit(
-          id = "${route.id}_sim_2",
-          boardNumber = "Троллейбус №402 (Эмулятор)",
-          garageNumber = "402",
-          routeId = route.id,
-          routeNumber = route.number,
-          transportType = TransportType.TROLLEYBUS,
-          latitude = firstStop.latitude,
-          longitude = firstStop.longitude,
-          speedKmh = 0.0,
-          headingDeg = 40.0,
-          updatedAtMillis = System.currentTimeMillis(),
-          isSimulated = true,
-        ),
-      )
-    }
-  }
 }

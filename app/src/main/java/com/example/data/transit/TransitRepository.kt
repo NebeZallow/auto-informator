@@ -40,12 +40,9 @@ data class RouteStopsSchemeResult(
 
 interface TransitRepository {
   fun getRoutes(type: TransportType): List<TransitRoute>
-  suspend fun loadActiveRoutes(type: TransportType, emulationMode: Boolean): List<TransitRoute>
+  suspend fun loadActiveRoutes(type: TransportType): List<TransitRoute>
   suspend fun loadRouteStopScheme(route: TransitRoute, forceRefresh: Boolean = false): RouteStopsSchemeResult
-  fun getSimulatedVehicles(route: TransitRoute): List<VehicleUnit>
-  suspend fun fetchVehiclesOnLine(route: TransitRoute, emulationMode: Boolean): VehicleFetchResult
-  fun resetEmulation(route: TransitRoute)
-  fun stepEmulation(route: TransitRoute, vehicle: VehicleUnit): VehicleUnit
+  suspend fun fetchVehiclesOnLine(route: TransitRoute): VehicleFetchResult
 }
 
 @Singleton
@@ -58,7 +55,6 @@ class TransitRepositoryImpl @Inject constructor(
   private val cachedStopsDao: CachedRouteStopsDao,
   private val moshi: Moshi,
   private val catalog: KirovRoutesCatalog,
-  private val emulator: RouteEmulator,
   private val logger: AppLogger,
 ) : TransitRepository {
 
@@ -93,13 +89,22 @@ class TransitRepositoryImpl @Inject constructor(
   /**
    * Выполняет запрос к `m.cdsvyatka.com` с защитой от кратковременного разрыва/таймаута
    * и резервным переключением HTTPS -> HTTP при блокировке порта 443.
+   * [path] может быть как относительным путём (`mobile_map.php`), так и абсолютным URL.
    */
   private suspend fun executeCdsCall(
     path: String,
     call: suspend (fullUrl: String, baseUrl: String) -> Response<ResponseBody>,
   ): Response<ResponseBody> {
+    val clean =
+      if (path.startsWith("http://", ignoreCase = true) || path.startsWith("https://", ignoreCase = true)) {
+        val afterScheme = path.substringAfter("://")
+        val slashIndex = afterScheme.indexOf('/')
+        if (slashIndex >= 0) afterScheme.substring(slashIndex + 1) else ""
+      } else {
+        path.trimStart('/')
+      }
     val primaryBase = activeBaseUrl
-    val primaryUrl = "$primaryBase${path.trimStart('/')}"
+    val primaryUrl = "$primaryBase$clean"
     var lastException: IOException? = null
 
     try {
@@ -119,7 +124,7 @@ class TransitRepositoryImpl @Inject constructor(
       } else {
         CdsApiConfig.BASE_URL
       }
-    val altUrl = "$altBase${path.trimStart('/')}"
+    val altUrl = "$altBase$clean"
     return try {
       val resp = call(altUrl, altBase)
       if (activeBaseUrl != altBase) {
@@ -130,7 +135,13 @@ class TransitRepositoryImpl @Inject constructor(
     } catch (e: CancellationException) {
       throw e
     } catch (e: IOException) {
-      throw lastException
+      // Оба протокола недоступны — фиксируем в ошибке обе попытки, чтобы журнал показывал реальную причину
+      throw IOException(
+        "Не удалось подключиться ни по HTTPS, ни по HTTP: " +
+          "$primaryUrl (${lastException?.message ?: lastException?.javaClass?.simpleName}); " +
+          "$altUrl (${e.message ?: e.javaClass.simpleName})",
+        lastException ?: e,
+      )
     }
   }
 
@@ -165,7 +176,9 @@ class TransitRepositoryImpl @Inject constructor(
               val subUrl = resolveRelativeUrl(sub)
               val subResp =
                 try {
-                  cdsService.fetchDynamicUrl(url = subUrl)
+                  executeCdsCall(subUrl) { fullUrl, _ ->
+                    cdsService.fetchDynamicUrl(url = fullUrl)
+                  }
                 } catch (e: CancellationException) {
                   throw e
                 } catch (_: Exception) {
@@ -215,12 +228,22 @@ class TransitRepositoryImpl @Inject constructor(
       }
     }
 
-  override suspend fun loadActiveRoutes(
-    type: TransportType,
-    emulationMode: Boolean,
-  ): List<TransitRoute> {
+  /**
+   * Принудительно сбрасывает cookies и переустанавливает PHP-сессию через главную страницу.
+   * Вызывается, когда `mobile_map.php` отклоняет запрос заглушкой (`fail`/`ой.` и т.п.).
+   */
+  private suspend fun forcePortalResession() {
+    cookieJar.clear()
+    portalMutex.withLock {
+      portalCachedRoutes.clear()
+      lastPortalAttemptMillis = 0L
+    }
+    ensurePortalSessionAndRoutes()
+    logger.net("CDS/Portal", "Сессия ЦДС переустановлена (cookies=${cookieJar.hasSessionCookies()})")
+  }
+
+  override suspend fun loadActiveRoutes(type: TransportType): List<TransitRoute> {
     val base = catalog.getRoutesByType(type)
-    if (emulationMode) return base
 
     val discovered = ensurePortalSessionAndRoutes().filter { it.transportType == type }
     if (discovered.isEmpty()) return base
@@ -359,20 +382,24 @@ class TransitRepositoryImpl @Inject constructor(
     val attempts: List<Pair<String, suspend () -> Response<ResponseBody>>> =
       listOf(
         "POST $urlPost (marsh_list=$marshId)" to {
-          cdsService.postPrepareSchemeTrack(
-            url = urlPost,
-            marshUnderscore = marshId,
-            marshList = marshId,
-            referer = cdsEndpoint("mobile_map.php"),
-          )
+          executeCdsCall("prepare_scheme_track.php") { fullUrl, base ->
+            cdsService.postPrepareSchemeTrack(
+              url = fullUrl,
+              marshUnderscore = marshId,
+              marshList = marshId,
+              referer = "${base}mobile_map.php",
+            )
+          }
         },
         "GET $urlPost?marsh_list=$marshId" to {
-          cdsService.getPrepareSchemeTrack(
-            url = urlPost,
-            marshUnderscore = marshId,
-            marshList = marshId,
-            referer = cdsEndpoint("mobile_map.php"),
-          )
+          executeCdsCall("prepare_scheme_track.php") { fullUrl, base ->
+            cdsService.getPrepareSchemeTrack(
+              url = fullUrl,
+              marshUnderscore = marshId,
+              marshList = marshId,
+              referer = "${base}mobile_map.php",
+            )
+          }
         },
       )
 
@@ -406,7 +433,10 @@ class TransitRepositoryImpl @Inject constructor(
     val fullUrl = "$endpoint?marshlist=$marshId"
     return try {
       val t0 = System.currentTimeMillis()
-      val resp = cdsService.fetchMarshStops(url = endpoint, marshListId = marshId, marshUnderscore = marshId)
+      val resp =
+        executeCdsCall("marsh_stops.php") { endpointUrl, _ ->
+          cdsService.fetchMarshStops(url = endpointUrl, marshListId = marshId, marshUnderscore = marshId)
+        }
       val dt = System.currentTimeMillis() - t0
       val body = resp.body()?.string().orEmpty()
       if (resp.isSuccessful) {
@@ -492,18 +522,7 @@ class TransitRepositoryImpl @Inject constructor(
     }
   }
 
-  override fun getSimulatedVehicles(route: TransitRoute): List<VehicleUnit> =
-    catalog.getDefaultSimulatedVehicles(route)
-
-  override suspend fun fetchVehiclesOnLine(
-    route: TransitRoute,
-    emulationMode: Boolean,
-  ): VehicleFetchResult {
-    if (emulationMode) {
-      val simList = catalog.getDefaultSimulatedVehicles(route)
-      return VehicleFetchResult(vehicles = simList, isLiveCds = false)
-    }
-
+  override suspend fun fetchVehiclesOnLine(route: TransitRoute): VehicleFetchResult {
     ensurePortalSessionAndRoutes()
     val marshId = resolveMarshListId(route)
     require(marshId.isNotBlank()) {
@@ -511,10 +530,11 @@ class TransitRepositoryImpl @Inject constructor(
     }
 
     val mapPostLabel = "${cdsEndpoint("mobile_map.php")} [marsh_list=$marshId]"
-    return try {
-      // Шаг 1: POST mobile_map.php с FormBody (marshlist=<ID>, marsh_list=<ID>) для установки маршрута в сессию PHP
+
+    // Шаг 1: POST mobile_map.php с FormBody (marshlist=<ID>, marsh_list=<ID>) для установки маршрута в сессию PHP
+    suspend fun postMobileMapOnce(): Triple<Response<ResponseBody>, String, Long> {
       val t0 = System.currentTimeMillis()
-      var mapResp =
+      var resp =
         executeCdsCall("mobile_map.php") { fullUrl, base ->
           cdsService.postMobileMap(
             url = fullUrl,
@@ -523,8 +543,8 @@ class TransitRepositoryImpl @Inject constructor(
             referer = base,
           )
         }
-      if (!mapResp.isSuccessful) {
-        mapResp =
+      if (!resp.isSuccessful) {
+        resp =
           executeCdsCall("mobile_map.php") { fullUrl, _ ->
             cdsService.fetchMobileMap(
               url = fullUrl,
@@ -534,7 +554,12 @@ class TransitRepositoryImpl @Inject constructor(
           }
       }
       val latency = System.currentTimeMillis() - t0
-      val mapBody = mapResp.body()?.string().orEmpty()
+      val body = resp.body()?.string().orEmpty()
+      return Triple(resp, body, latency)
+    }
+
+    return try {
+      var (mapResp, mapBody, latency) = postMobileMapOnce()
 
       if (!mapResp.isSuccessful) {
         val errBody = mapResp.errorBody()?.string().orEmpty().ifBlank { mapBody }
@@ -543,13 +568,38 @@ class TransitRepositoryImpl @Inject constructor(
         return VehicleFetchResult(vehicles = emptyList(), isLiveCds = false, statusMessage = msg)
       }
 
-      val parsedMap =
+      var parsedMap =
         parser.parseMobileMapResponse(
           rawPayload = mapBody,
           routeId = route.id,
           routeNumber = route.number,
           transportType = route.transportType,
         )
+
+      if (parsedMap.isErrorStub) {
+        // Сервер отклонил запрос заглушкой («fail», «ой.»…) — обычно это протухшая/отсутствующая
+        // PHP-сессия. Переустанавливаем сессию через главную страницу и повторяем шаг 1 один раз.
+        logger.net("CDS/Map", "$mapPostLabel вернул заглушку — переустановка сессии ЦДС и повтор")
+        forcePortalResession()
+        val retry = postMobileMapOnce()
+        mapResp = retry.first
+        mapBody = retry.second
+        latency = retry.third
+        parsedMap =
+          parser.parseMobileMapResponse(
+            rawPayload = mapBody,
+            routeId = route.id,
+            routeNumber = route.number,
+            transportType = route.transportType,
+          )
+      }
+
+      if (!mapResp.isSuccessful) {
+        val errBody = mapResp.errorBody()?.string().orEmpty().ifBlank { mapBody }
+        val msg = "$mapPostLabel HTTP ${mapResp.code()} Ответ[0..150]: ${errBody.preview(150)}"
+        logger.warn("CDS/Map", msg)
+        return VehicleFetchResult(vehicles = emptyList(), isLiveCds = false, statusMessage = msg)
+      }
 
       if (parsedMap.isErrorStub) {
         val msg = "$mapPostLabel вернул заглушку (HTTP ${mapResp.code()}). Ответ[0..150]: ${mapBody.preview(150)}"
@@ -585,9 +635,13 @@ class TransitRepositoryImpl @Inject constructor(
 
         val ajaxResp =
           if (endpoint.method.equals("GET", ignoreCase = true)) {
-            cdsService.fetchDynamicUrl(url = resolvedUrl, params = params, referer = cdsEndpoint("mobile_map.php"))
+            executeCdsCall(resolvedUrl) { fullUrl, base ->
+              cdsService.fetchDynamicUrl(url = fullUrl, params = params, referer = "${base}mobile_map.php")
+            }
           } else {
-            cdsService.postDynamicUrl(url = resolvedUrl, params = params, referer = cdsEndpoint("mobile_map.php"))
+            executeCdsCall(resolvedUrl) { fullUrl, base ->
+              cdsService.postDynamicUrl(url = fullUrl, params = params, referer = "${base}mobile_map.php")
+            }
           }
         val ajaxBody = ajaxResp.body()?.string().orEmpty()
         if (ajaxResp.isSuccessful) {
@@ -630,7 +684,7 @@ class TransitRepositoryImpl @Inject constructor(
       throw e
     } catch (e: IOException) {
       val msg =
-        "Сервер m.cdsvyatka.com не отвечает (${e.message ?: e.javaClass.simpleName}). Проверьте интернет/VPN или включите Эмуляцию."
+        "Сервер m.cdsvyatka.com не отвечает (${e.message ?: e.javaClass.simpleName}). Проверьте интернет-соединение или VPN."
       logger.warn("CDS/Map", "$mapPostLabel: $msg")
       VehicleFetchResult(vehicles = emptyList(), isLiveCds = false, statusMessage = msg)
     } catch (e: Exception) {
@@ -654,24 +708,27 @@ class TransitRepositoryImpl @Inject constructor(
       "Запрещён вызов prepare_marker_buss.php с пустым marsh_list!"
     }
     val baseUrl = cdsEndpoint("prepare_marker_buss.php")
-    val refererUrl = cdsEndpoint("mobile_map.php")
     val attempts: List<Pair<String, suspend () -> Response<ResponseBody>>> =
       listOf(
         "POST $baseUrl (marsh_list=$marshId)" to {
-          cdsService.postPrepareMarkerBuss(
-            url = baseUrl,
-            marshUnderscore = marshId,
-            marshList = marshId,
-            referer = refererUrl,
-          )
+          executeCdsCall("prepare_marker_buss.php") { fullUrl, base ->
+            cdsService.postPrepareMarkerBuss(
+              url = fullUrl,
+              marshUnderscore = marshId,
+              marshList = marshId,
+              referer = "${base}mobile_map.php",
+            )
+          }
         },
         "GET $baseUrl?marsh_list=$marshId" to {
-          cdsService.getPrepareMarkerBuss(
-            url = baseUrl,
-            marshUnderscore = marshId,
-            marshList = marshId,
-            referer = refererUrl,
-          )
+          executeCdsCall("prepare_marker_buss.php") { fullUrl, base ->
+            cdsService.getPrepareMarkerBuss(
+              url = fullUrl,
+              marshUnderscore = marshId,
+              marshList = marshId,
+              referer = "${base}mobile_map.php",
+            )
+          }
         },
       )
 
@@ -754,12 +811,4 @@ class TransitRepositoryImpl @Inject constructor(
 
   private fun String.preview(limit: Int): String =
     replace(Regex("\\s+"), " ").trim().take(limit).ifEmpty { "<пустой ответ>" }
-
-  override fun resetEmulation(route: TransitRoute) {
-    emulator.reset(route)
-    logger.geo("Emulator", "Сброс эмуляции на маршрут №${route.number} (${route.title})")
-  }
-
-  override fun stepEmulation(route: TransitRoute, vehicle: VehicleUnit): VehicleUnit =
-    emulator.step(route, vehicle)
 }

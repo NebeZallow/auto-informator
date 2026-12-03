@@ -113,8 +113,6 @@ class MainTransitViewModel @Inject constructor(
 
   fun selectVehicle(vehicle: VehicleUnit) = controller.selectVehicle(vehicle)
 
-  fun setEmulationMode(enabled: Boolean) = controller.setEmulationMode(enabled)
-
   fun refreshVehicles() = controller.refreshVehiclesOnLine()
 
   fun startTracking() {

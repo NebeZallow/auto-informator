@@ -20,7 +20,6 @@ import com.example.data.remote.InMemoryCookieJar
 import com.example.data.remote.OverpassClient
 import com.example.data.remote.OverpassRouteParser
 import com.example.data.transit.KirovRoutesCatalog
-import com.example.data.transit.RouteEmulator
 import com.example.data.transit.TransitRepositoryImpl
 import com.example.domain.geofence.GeofenceEngine
 import com.example.domain.model.DspOutputMode
@@ -225,7 +224,6 @@ class MainTransitViewModelTest {
       cachedStopsDao = FakeStopsCacheDao(),
       moshi = moshi,
       catalog = KirovRoutesCatalog(),
-      emulator = RouteEmulator(),
       logger = logger,
     )
     val controller = TransitTrackingController(

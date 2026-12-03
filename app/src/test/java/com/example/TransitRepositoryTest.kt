@@ -9,7 +9,6 @@ import com.example.data.remote.InMemoryCookieJar
 import com.example.data.remote.OverpassClient
 import com.example.data.remote.OverpassRouteParser
 import com.example.data.transit.KirovRoutesCatalog
-import com.example.data.transit.RouteEmulator
 import com.example.data.transit.TransitRepositoryImpl
 import com.example.domain.model.TransportType
 import com.squareup.moshi.Moshi
@@ -215,15 +214,14 @@ class TransitRepositoryTest {
         cachedStopsDao = FakeCachedStopsDao(),
         moshi = moshi,
         catalog = KirovRoutesCatalog(),
-        emulator = RouteEmulator(),
         logger = AppLogger(),
       )
 
-    val buses = repo.loadActiveRoutes(TransportType.BUS, emulationMode = false)
+    val buses = repo.loadActiveRoutes(TransportType.BUS)
     assertEquals("1021", buses.first { it.number == "21" }.cdsInternalId)
     assertEquals("1023", buses.first { it.number == "23" }.cdsInternalId)
 
-    val trolleys = repo.loadActiveRoutes(TransportType.TROLLEYBUS, emulationMode = false)
+    val trolleys = repo.loadActiveRoutes(TransportType.TROLLEYBUS)
     assertEquals("2005", trolleys.first { it.number == "Т5" }.cdsInternalId)
     assertEquals("2001", trolleys.first { it.number == "Т1" }.cdsInternalId)
   }
@@ -261,12 +259,11 @@ class TransitRepositoryTest {
         cachedStopsDao = FakeCachedStopsDao(),
         moshi = moshi,
         catalog = catalog,
-        emulator = RouteEmulator(),
         logger = logger,
       )
     val route23 = catalog.getRoutesByType(TransportType.BUS).first { it.number == "23" }
 
-    val result = repo.fetchVehiclesOnLine(route23, emulationMode = false)
+    val result = repo.fetchVehiclesOnLine(route23)
     assertTrue(fakeCds.postMarkerCalled)
     assertEquals("1023", fakeCds.postMobileMapMarshList)
     assertEquals("1023", fakeCds.lastMarkerMarshList)
@@ -307,12 +304,11 @@ class TransitRepositoryTest {
         cachedStopsDao = FakeCachedStopsDao(),
         moshi = moshi,
         catalog = catalog,
-        emulator = RouteEmulator(),
         logger = AppLogger(),
       )
     val route = catalog.getRoutesByType(TransportType.BUS).first { it.number == "12" }
 
-    val result = repo.fetchVehiclesOnLine(route, emulationMode = false)
+    val result = repo.fetchVehiclesOnLine(route)
     assertEquals("1012", fakeCds.lastMarkerMarshList)
     assertTrue(result.isLiveCds)
     assertTrue(result.isEmptyLine)
@@ -342,7 +338,6 @@ class TransitRepositoryTest {
         cachedStopsDao = FakeCachedStopsDao(),
         moshi = moshi,
         catalog = catalog,
-        emulator = RouteEmulator(),
         logger = AppLogger(),
       )
     val route = catalog.getRoutesByType(TransportType.BUS).first { it.number == "21" }
@@ -396,7 +391,6 @@ class TransitRepositoryTest {
         cachedStopsDao = FakeCachedStopsDao(),
         moshi = moshi,
         catalog = catalog,
-        emulator = RouteEmulator(),
         logger = AppLogger(),
       )
     val route = catalog.getRoutesByType(TransportType.BUS).first()
@@ -428,35 +422,6 @@ class TransitRepositoryTest {
     assertEquals(1, loaded.size)
     assertEquals("PHPSESSID", loaded.first().name)
     assertEquals("kirov_sess_43", loaded.first().value)
-  }
-
-  @Test
-  fun `emulation mode returns simulated Kirov vehicles and advances position`() = runTest {
-    val catalog = KirovRoutesCatalog()
-    val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
-    val repo =
-      TransitRepositoryImpl(
-        cdsService = FakeCdsService(mobileMapHttpCode = 500),
-        cookieJar = InMemoryCookieJar(),
-        parser = CdsResponseParser(moshi),
-        overpassClient = mockOverpassClient(),
-        overpassParser = OverpassRouteParser(moshi),
-        cachedStopsDao = FakeCachedStopsDao(),
-        moshi = moshi,
-        catalog = catalog,
-        emulator = RouteEmulator(),
-        logger = AppLogger(),
-      )
-    val route = catalog.getRoutesByType(TransportType.TROLLEYBUS).first()
-    val result = repo.fetchVehiclesOnLine(route, emulationMode = true)
-    assertFalse(result.isLiveCds)
-    assertTrue(result.vehicles.isNotEmpty())
-
-    repo.resetEmulation(route)
-    val v0 = result.vehicles.first()
-    val v1 = repo.stepEmulation(route, v0)
-    assertTrue(v1.isSimulated)
-    assertTrue(v1.speedKmh > 0.0)
   }
 
   @Test
@@ -496,14 +461,13 @@ class TransitRepositoryTest {
         cachedStopsDao = FakeCachedStopsDao(),
         moshi = moshi,
         catalog = catalog,
-        emulator = RouteEmulator(),
         logger = AppLogger(),
       )
     val route = catalog.getRoutesByType(TransportType.BUS).first()
 
     var cancelled = false
     try {
-      repo.fetchVehiclesOnLine(route, emulationMode = false)
+      repo.fetchVehiclesOnLine(route)
     } catch (_: kotlinx.coroutines.CancellationException) {
       cancelled = true
     }
@@ -592,11 +556,10 @@ class TransitRepositoryTest {
         cachedStopsDao = FakeCachedStopsDao(),
         moshi = moshi,
         catalog = catalog,
-        emulator = RouteEmulator(),
         logger = AppLogger(),
       )
     val route21 = catalog.getRoutesByType(TransportType.BUS).first { it.number == "21" }
-    val res = repo.fetchVehiclesOnLine(route21, emulationMode = false)
+    val res = repo.fetchVehiclesOnLine(route21)
 
     assertTrue(res.isLiveCds)
     assertEquals(1, res.vehicles.size)

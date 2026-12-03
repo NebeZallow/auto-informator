@@ -89,7 +89,7 @@ class TransitTrackingController @Inject constructor(
     activeRoutesJob?.cancel()
     activeRoutesJob =
       scope.launch {
-        val liveMerged = transitRepository.loadActiveRoutes(type, _telemetry.value.isEmulationMode)
+        val liveMerged = transitRepository.loadActiveRoutes(type)
         if (isActive && liveMerged.isNotEmpty() && _telemetry.value.selectedType == type) {
           _availableRoutes.value = liveMerged
         }
@@ -110,10 +110,6 @@ class TransitTrackingController @Inject constructor(
         stopSchemeSource = "Загрузка схемы...",
         errorMessage = null,
       )
-    }
-
-    if (_telemetry.value.isEmulationMode) {
-      transitRepository.resetEmulation(route)
     }
 
     schemeLoadJob?.cancel()
@@ -150,47 +146,15 @@ class TransitTrackingController @Inject constructor(
     logger.info("Transit", "Выбран борт: ${vehicle.boardNumber} (азимут ${vehicle.headingDeg.toInt()}°)")
   }
 
-  fun setEmulationMode(enabled: Boolean) {
-    val currentRoute = _telemetry.value.selectedRoute
-    _telemetry.update {
-      it.copy(
-        isEmulationMode = enabled,
-        connectionStatus =
-          if (it.isTracking) {
-            if (enabled) ConnectionStatus.EMULATION else ConnectionStatus.CONNECTING
-          } else {
-            ConnectionStatus.DISCONNECTED
-          },
-        errorMessage = null,
-      )
-    }
-    if (enabled && currentRoute != null) {
-      transitRepository.resetEmulation(currentRoute)
-      geofenceEngine.reset(activeForwardStops.ifEmpty { currentRoute.stops }, activeReverseStops)
-    }
-    refreshVehiclesOnLine()
-    logger.info(
-      "Mode",
-      if (enabled) "Включён режим эмуляции маршрута Кирова (тест дома)" else "Включён реальный API ЦДС ГПТ (m.cdsvyatka.com)",
-    )
-  }
-
   fun refreshVehiclesOnLine() {
-    val state = _telemetry.value
-    val route = state.selectedRoute ?: return
-    val expectedEmulation = state.isEmulationMode
+    val route = _telemetry.value.selectedRoute ?: return
 
     refreshVehiclesJob?.cancel()
     refreshVehiclesJob =
       scope.launch {
-        if (!expectedEmulation) {
-          _telemetry.update { it.copy(connectionStatus = ConnectionStatus.CONNECTING) }
-        }
-        val result = transitRepository.fetchVehiclesOnLine(route, expectedEmulation)
-        if (!isActive ||
-          _telemetry.value.selectedRoute?.id != route.id ||
-          _telemetry.value.isEmulationMode != expectedEmulation
-        ) {
+        _telemetry.update { it.copy(connectionStatus = ConnectionStatus.CONNECTING) }
+        val result = transitRepository.fetchVehiclesOnLine(route)
+        if (!isActive || _telemetry.value.selectedRoute?.id != route.id) {
           return@launch
         }
         val vehicles = result.vehicles
@@ -201,11 +165,12 @@ class TransitTrackingController @Inject constructor(
         _telemetry.update {
           it.copy(
             selectedVehicle = keptOrFirst,
+            speedKmh = keptOrFirst?.speedKmh ?: 0.0,
+            headingDeg = keptOrFirst?.headingDeg ?: it.headingDeg,
             errorMessage = if (result.isEmptyLine) null else result.statusMessage,
             lastAnnouncementText = if (result.isEmptyLine) (result.statusMessage ?: it.lastAnnouncementText) else it.lastAnnouncementText,
             connectionStatus =
               when {
-                expectedEmulation && it.isTracking -> ConnectionStatus.EMULATION
                 result.isEmptyLine -> ConnectionStatus.EMPTY_LINE
                 result.isLiveCds -> ConnectionStatus.ONLINE_CDS
                 result.statusMessage != null -> ConnectionStatus.ERROR_FALLBACK
@@ -220,15 +185,10 @@ class TransitTrackingController @Inject constructor(
     if (trackingJob?.isActive == true) return
     val state = _telemetry.value
     val route = state.selectedRoute ?: return
-    val initialVehicle =
-      state.selectedVehicle
-        ?: if (state.isEmulationMode) transitRepository.getSimulatedVehicles(route).firstOrNull() else null
+    val initialVehicle = state.selectedVehicle
 
     val fwd = activeForwardStops.ifEmpty { route.stops }
     val rev = activeReverseStops.ifEmpty { fwd.reversed().mapIndexed { i, s -> s.copy(orderIndex = i) } }
-    if (state.isEmulationMode) {
-      transitRepository.resetEmulation(route.copy(stops = fwd))
-    }
     geofenceEngine.reset(fwd, rev)
     audioEngine.updateSettings(_dspSettings.value)
     audioEngine.startStream()
@@ -237,8 +197,7 @@ class TransitTrackingController @Inject constructor(
       it.copy(
         isTracking = true,
         selectedVehicle = initialVehicle,
-        connectionStatus =
-          if (it.isEmulationMode) ConnectionStatus.EMULATION else ConnectionStatus.CONNECTING,
+        connectionStatus = ConnectionStatus.CONNECTING,
         geofencePhase = GeofencePhase.APPROACHING,
         errorMessage = null,
       )
@@ -256,55 +215,42 @@ class TransitTrackingController @Inject constructor(
           val activeRoute = curState.selectedRoute ?: break
           val activeVehicle = curState.selectedVehicle ?: trackedVehicle
 
-          if (curState.isEmulationMode) {
-            val simVehicle = activeVehicle ?: transitRepository.getSimulatedVehicles(activeRoute).first()
-            trackedVehicle = transitRepository.stepEmulation(activeRoute.copy(stops = fwd), simVehicle)
+          val result = transitRepository.fetchVehiclesOnLine(activeRoute)
+          if (result.vehicles.isNotEmpty()) {
+            _availableVehicles.value = result.vehicles
+            val matched =
+              if (activeVehicle != null) {
+                result.vehicles.firstOrNull {
+                  it.id == activeVehicle.id || it.boardNumber == activeVehicle.boardNumber
+                } ?: result.vehicles.first()
+              } else {
+                result.vehicles.first()
+              }
+            trackedVehicle = matched
             evaluateAndUpdate(
               route = activeRoute,
-              vehicle = trackedVehicle,
-              status = ConnectionStatus.EMULATION,
+              vehicle = matched,
+              status = ConnectionStatus.ONLINE_CDS,
               error = null,
-              isLiveMode = false,
+              isLiveMode = true,
             )
-            delay(1_500L)
           } else {
-            val result = transitRepository.fetchVehiclesOnLine(activeRoute, emulationMode = false)
-            if (result.vehicles.isNotEmpty()) {
-              _availableVehicles.value = result.vehicles
-              val matched =
-                if (activeVehicle != null) {
-                  result.vehicles.firstOrNull {
-                    it.id == activeVehicle.id || it.boardNumber == activeVehicle.boardNumber
-                  } ?: result.vehicles.first()
-                } else {
-                  result.vehicles.first()
-                }
-              trackedVehicle = matched
-              evaluateAndUpdate(
-                route = activeRoute,
-                vehicle = matched,
-                status = ConnectionStatus.ONLINE_CDS,
-                error = null,
-                isLiveMode = true,
+            _telemetry.update {
+              it.copy(
+                connectionStatus =
+                  if (result.isEmptyLine) ConnectionStatus.EMPTY_LINE else ConnectionStatus.ERROR_FALLBACK,
+                errorMessage =
+                  if (result.isEmptyLine) null else (result.statusMessage ?: "Нет активных машин на маршруте №${activeRoute.number}"),
+                lastAnnouncementText =
+                  if (result.isEmptyLine) {
+                    result.statusMessage ?: "На маршруте №${activeRoute.number} сейчас 0 активных бортов (рейсы завершены)"
+                  } else {
+                    it.lastAnnouncementText
+                  },
               )
-            } else {
-              _telemetry.update {
-                it.copy(
-                  connectionStatus =
-                    if (result.isEmptyLine) ConnectionStatus.EMPTY_LINE else ConnectionStatus.ERROR_FALLBACK,
-                  errorMessage =
-                    if (result.isEmptyLine) null else (result.statusMessage ?: "Нет активных машин на маршруте №${activeRoute.number}"),
-                  lastAnnouncementText =
-                    if (result.isEmptyLine) {
-                      result.statusMessage ?: "На маршруте №${activeRoute.number} сейчас 0 активных бортов (рейсы завершены)"
-                    } else {
-                      it.lastAnnouncementText
-                    },
-                )
-              }
             }
-            delay(CdsApiConfig.POLL_INTERVAL_MS)
           }
+          delay(CdsApiConfig.POLL_INTERVAL_MS)
         }
       }
   }

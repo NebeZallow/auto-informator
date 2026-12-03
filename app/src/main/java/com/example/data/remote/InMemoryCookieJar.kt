@@ -46,6 +46,11 @@ class InMemoryCookieJar : CookieJar {
     }
   }
 
+  /** Полный сброс cookies — для принудительного переустановки PHP-сессии ЦДС. */
+  fun clear() {
+    cookieStore.clear()
+  }
+
   private fun rootDomain(host: String): String {
     val parts = host.lowercase().split('.')
     return if (parts.size >= 2) "${parts[parts.size - 2]}.${parts.last()}" else host.lowercase()
