@@ -74,7 +74,6 @@ fun LedTransitBoard(
     targetValue = when (telemetry.connectionStatus) {
       ConnectionStatus.ONLINE_CDS -> SignalEmerald
       ConnectionStatus.EMPTY_LINE -> LedAmber
-      ConnectionStatus.EMULATION -> StudioCyan
       ConnectionStatus.CONNECTING -> LedAmber
       ConnectionStatus.ERROR_FALLBACK -> BassCrimson
       ConnectionStatus.DISCONNECTED -> TextMuted

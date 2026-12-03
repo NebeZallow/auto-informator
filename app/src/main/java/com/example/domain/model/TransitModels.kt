@@ -39,7 +39,6 @@ data class VehicleUnit(
   val speedKmh: Double,
   val headingDeg: Double,
   val updatedAtMillis: Long,
-  val isSimulated: Boolean = false,
 )
 
 enum class GeofencePhase(val labelRu: String) {
@@ -76,13 +75,11 @@ enum class ConnectionStatus(val labelRu: String) {
   CONNECTING("Подключение к ЦДС..."),
   ONLINE_CDS("ЦДС Вятка • Онлайн"),
   EMPTY_LINE("ЦДС Вятка • Нет бортов на линии"),
-  EMULATION("Эмуляция • Активна"),
   ERROR_FALLBACK("Ошибка сети • Повтор"),
 }
 
 data class TrackingTelemetry(
   val isTracking: Boolean = false,
-  val isEmulationMode: Boolean = false,
   val connectionStatus: ConnectionStatus = ConnectionStatus.DISCONNECTED,
   val selectedType: TransportType = TransportType.BUS,
   val selectedRoute: TransitRoute? = null,

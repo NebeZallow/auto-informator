@@ -39,8 +39,6 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -67,7 +65,6 @@ import com.example.ui.theme.SignalEmerald
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioCyan
 import com.example.ui.theme.StudioSurface
-import com.example.ui.theme.StudioSurfaceElevated
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextSecondary
 import com.example.ui.viewmodel.MainUiState
@@ -78,7 +75,6 @@ fun DashboardScreen(
   onSelectTransportType: (TransportType) -> Unit,
   onSelectRoute: (TransitRoute) -> Unit,
   onSelectVehicle: (VehicleUnit) -> Unit,
-  onEmulationToggle: (Boolean) -> Unit,
   onRefreshVehicles: () -> Unit,
   onStartTracking: () -> Unit,
   onStopTracking: () -> Unit,
@@ -111,7 +107,6 @@ fun DashboardScreen(
               onSelectTransportType = onSelectTransportType,
               onSelectRoute = onSelectRoute,
               onSelectVehicle = onSelectVehicle,
-              onEmulationToggle = onEmulationToggle,
               onRefreshVehicles = onRefreshVehicles,
               onStartTracking = onStartTracking,
               onStopTracking = onStopTracking,
@@ -161,15 +156,14 @@ fun DashboardScreen(
             state = state,
             onSelectTransportType = onSelectTransportType,
             onSelectRoute = onSelectRoute,
-            onSelectVehicle = onSelectVehicle,
-            onEmulationToggle = onEmulationToggle,
-            onRefreshVehicles = onRefreshVehicles,
-            onStartTracking = onStartTracking,
-            onStopTracking = onStopTracking,
-          )
-        }
-        item {
-          DspControlConsole(
+          onSelectVehicle = onSelectVehicle,
+          onRefreshVehicles = onRefreshVehicles,
+          onStartTracking = onStartTracking,
+          onStopTracking = onStopTracking,
+        )
+      }
+      item {
+        DspControlConsole(
             settings = state.dspSettings,
             subBassMeter = state.subBassMeter,
             onToggleMode = onToggleOutputMode,
@@ -193,7 +187,6 @@ private fun TransitSelectionCard(
   onSelectTransportType: (TransportType) -> Unit,
   onSelectRoute: (TransitRoute) -> Unit,
   onSelectVehicle: (VehicleUnit) -> Unit,
-  onEmulationToggle: (Boolean) -> Unit,
   onRefreshVehicles: () -> Unit,
   onStartTracking: () -> Unit,
   onStopTracking: () -> Unit,
@@ -385,43 +378,6 @@ private fun TransitSelectionCard(
             imageVector = Icons.Rounded.Refresh,
             contentDescription = "Обновить список бортов",
             tint = StudioCyan,
-          )
-        }
-      }
-
-      // Переключатель «Режим эмуляции»
-      Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = StudioSurfaceElevated,
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-          Column(modifier = Modifier.weight(1f)) {
-            Text(
-              text = "Режим эмуляции маршрута",
-              style = MaterialTheme.typography.titleMedium,
-              color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-              text = "Виртуальный рейс по 5 остановкам Кирова для теста дома",
-              style = MaterialTheme.typography.bodyMedium,
-              color = TextMuted,
-            )
-          }
-          Switch(
-            checked = telemetry.isEmulationMode,
-            onCheckedChange = onEmulationToggle,
-            modifier = Modifier.testTag("emulation_mode_switch"),
-            colors = SwitchDefaults.colors(
-              checkedThumbColor = Color(0xFF0B0D10),
-              checkedTrackColor = StudioCyan,
-            ),
           )
         }
       }
