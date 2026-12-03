@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">Киров Автоинформатор</string>
+    <string name="notification_channel_name">Мониторинг и автоинформатор</string>
+    <string name="notification_channel_desc">Фоновое отслеживание транспорта Кирова и голосовые объявления остановок</string>
+    <string name="action_stop_tracking">Стоп</string>
+</resources>

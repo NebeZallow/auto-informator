@@ -1,0 +1,6 @@
+{
+  "name": "Киров Автоинформатор",
+  "description": "Отслеживание автобусов и троллейбусов г. Кирова (ЦДС Вятка + эмуляция) с геозонным голосовым автоинформатором и программным Sub-Bass DSP (0–100 Гц) для сабвуфера.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
