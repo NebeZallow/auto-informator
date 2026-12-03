@@ -541,4 +541,65 @@ class TransitRepositoryTest {
     assertEquals("https://mirror2.test/api", res.url)
     assertEquals(2, calls)
   }
+
+  @Test
+  fun `fetchVehiclesOnLine falls back to HTTP when HTTPS port 443 refuses connection`() = runTest {
+    val catalog = KirovRoutesCatalog()
+    val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    val calledUrls = mutableListOf<String>()
+    val fallbackService =
+      object : CdsVyatkaService {
+        override suspend fun fetchMainPortal(url: String): Response<ResponseBody> {
+          calledUrls += url
+          if (url.startsWith("https://")) throw java.net.ConnectException("Failed to connect to port 443")
+          return Response.success("<a href='mobile_map.php?marsh_list=1021'>Авт 21</a>".toResponseBody("text/html".toMediaType()))
+        }
+        override suspend fun postMobileMap(url: String, marshList: String, marshUnderscore: String, referer: String): Response<ResponseBody> {
+          calledUrls += url
+          if (url.startsWith("https://")) throw java.net.ConnectException("Failed to connect to port 443")
+          return Response.success("<html><div id='map'></div></html>".toResponseBody("text/html".toMediaType()))
+        }
+        override suspend fun fetchMobileMap(url: String, marshListId: String, marshUnderscore: String): Response<ResponseBody> =
+          Response.success("<html></html>".toResponseBody("text/html".toMediaType()))
+        override suspend fun postPrepareMarkerBuss(url: String, marshUnderscore: String, marshList: String, xRequestedWith: String, referer: String): Response<ResponseBody> {
+          calledUrls += url
+          return Response.success(
+            """{"buses":[{"id":"1","gosnum":"К 111 КК 43","lat":58.60,"lon":49.66,"speed":25,"azimuth":120}]}"""
+              .toResponseBody("application/json".toMediaType())
+          )
+        }
+        override suspend fun getPrepareMarkerBuss(url: String, marshUnderscore: String, marshList: String, xRequestedWith: String, referer: String): Response<ResponseBody> =
+          Response.success("[]".toResponseBody("application/json".toMediaType()))
+        override suspend fun postPrepareSchemeTrack(url: String, marshUnderscore: String, marshList: String, xRequestedWith: String, referer: String): Response<ResponseBody> =
+          Response.success("[]".toResponseBody("application/json".toMediaType()))
+        override suspend fun getPrepareSchemeTrack(url: String, marshUnderscore: String, marshList: String, xRequestedWith: String, referer: String): Response<ResponseBody> =
+          Response.success("[]".toResponseBody("application/json".toMediaType()))
+        override suspend fun fetchMarshStops(url: String, marshListId: String, marshUnderscore: String): Response<ResponseBody> =
+          Response.success("<html></html>".toResponseBody("text/html".toMediaType()))
+        override suspend fun postDynamicUrl(url: String, params: Map<String, String>, xRequestedWith: String, referer: String): Response<ResponseBody> =
+          Response.success("[]".toResponseBody("application/json".toMediaType()))
+        override suspend fun fetchDynamicUrl(url: String, params: Map<String, String>, xRequestedWith: String, referer: String): Response<ResponseBody> =
+          Response.success("[]".toResponseBody("application/json".toMediaType()))
+      }
+
+    val repo =
+      TransitRepositoryImpl(
+        cdsService = fallbackService,
+        cookieJar = InMemoryCookieJar(),
+        parser = CdsResponseParser(moshi),
+        overpassClient = mockOverpassClient(),
+        overpassParser = OverpassRouteParser(moshi),
+        cachedStopsDao = FakeCachedStopsDao(),
+        moshi = moshi,
+        catalog = catalog,
+        emulator = RouteEmulator(),
+        logger = AppLogger(),
+      )
+    val route21 = catalog.getRoutesByType(TransportType.BUS).first { it.number == "21" }
+    val res = repo.fetchVehiclesOnLine(route21, emulationMode = false)
+
+    assertTrue(res.isLiveCds)
+    assertEquals(1, res.vehicles.size)
+    assertTrue(calledUrls.any { it.startsWith("http://m.cdsvyatka.com/") })
+  }
 }

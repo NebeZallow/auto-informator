@@ -23,6 +23,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
@@ -54,6 +55,8 @@ object NetworkAndDatabaseModule {
       }
     return OkHttpClient.Builder()
       .cookieJar(cookieJar)
+      .protocols(listOf(Protocol.HTTP_1_1))
+      .retryOnConnectionFailure(true)
       .followRedirects(true)
       .followSslRedirects(true)
       .connectTimeout(CdsApiConfig.CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
@@ -67,7 +70,7 @@ object NetworkAndDatabaseModule {
             builder.header("User-Agent", CdsApiConfig.USER_AGENT_BROWSER)
           }
           if (req.header("Referer") == null) {
-            builder.header("Referer", CdsApiConfig.URL_MAIN_PORTAL)
+            builder.header("Referer", "${req.url.scheme}://${req.url.host}/")
           }
         }
         chain.proceed(builder.build())

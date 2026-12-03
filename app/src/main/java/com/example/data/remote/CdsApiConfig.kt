@@ -8,6 +8,9 @@ object CdsApiConfig {
   /** Основной мобильный домен ЦДС Вятка. */
   const val BASE_URL: String = "https://m.cdsvyatka.com/"
 
+  /** Резервный HTTP-адрес при блокировке/сбое TLS на порту 443. */
+  const val FALLBACK_HTTP_BASE_URL: String = "http://m.cdsvyatka.com/"
+
   /** Главная страница мобильного портала (устанавливает session cookies и содержит список маршрутов). */
   const val URL_MAIN_PORTAL: String = "https://m.cdsvyatka.com/"
 
@@ -38,8 +41,8 @@ object CdsApiConfig {
   const val POLL_INTERVAL_MS: Long = 5_500L
 
   /** Таймауты OkHttp (сек). */
-  const val CONNECT_TIMEOUT_SEC: Long = 12L
-  const val READ_TIMEOUT_SEC: Long = 18L
+  const val CONNECT_TIMEOUT_SEC: Long = 15L
+  const val READ_TIMEOUT_SEC: Long = 20L
 
   const val USER_AGENT_BROWSER: String =
     "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36"
